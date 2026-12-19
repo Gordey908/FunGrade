@@ -6,7 +6,9 @@ const os=require('node:os');
 const path=require('node:path');
 test('account, case, inventory, demo request, isolation, session',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fg-test-'));
- const child=spawn(process.execPath,['server.js'],{env:{...process.env,NODE_ENV:'test',PORT:'0',DATA_DIR:dir,ADMIN_NICK:'Owner_1',ADMIN_PASSWORD:'owner-test-password123',ADMIN_KEY:'test-secret-for-admin-only-1234567890'},stdio:['ignore','pipe','inherit']});
+ const rngFile=path.join(dir,'force-rolls.cjs');
+ fs.writeFileSync(rngFile,"const c=require('node:crypto'), original=c.randomInt;let n=0; c.randomInt=(...args)=>args.length===1&&args[0]===10000?([0,9999,9999,9999,9999,0][n++]??9999):original(...args);");
+ const child=spawn(process.execPath,['--require',rngFile,'server.js'],{env:{...process.env,NODE_ENV:'test',PORT:'0',DATA_DIR:dir,ADMIN_NICK:'Owner_1',ADMIN_PASSWORD:'owner-test-password123',ADMIN_KEY:'test-secret-for-admin-only-1234567890'},stdio:['ignore','pipe','inherit']});
  try{
  const port=await new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(Error('startup timeout')),5000);child.stdout.on('data',c=>{const p=String(c).match(/listening on (\d+)/);if(p){clearTimeout(timeout);resolve(p[1])}});child.on('exit',()=>{clearTimeout(timeout);reject(Error('process exited'))})});
  const base='http://localhost:'+port; let jar=new Map();const cookies=()=>[...jar].map(([k,v])=>k+'='+v).join('; ');
@@ -116,6 +118,20 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  assert.equal((await call('/api/me')).data.user.coins,coinsBefore-10);
  const bulk=await call('/api/sell',{inventoryIds:[...seedIds,seedIds[0]]});assert.equal(bulk.status,200);assert.equal(bulk.data.total,6);assert.equal(bulk.data.sold,2);assert.equal(bulk.data.user.coins,coinsBefore-4);
  assert.equal((await call('/api/sell',{inventoryIds:seedIds})).status,400);
+ await call('/api/logout',{});
+ await call('/api/login',{...account,nick:'Player_2'});
+ const bonusDb=new DatabaseSync(path.join(dir,'fungrade-v2.sqlite'));
+ const player2=bonusDb.prepare("SELECT id FROM users WHERE nick='Player_2'").get();
+ bonusDb.prepare('UPDATE users SET coins=100,loss_remainder=0 WHERE id=?').run(player2.id);
+ const lossItem=Number(bonusDb.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(player2.id,'netherite_set_z5').lastInsertRowid);bonusDb.close();
+ async function quote(){return (await call('/api/inventory')).data.upgrade.token}
+ const loss1=await call('/api/upgrade',{mode:'coins',amount:20,targetId:'airdrop',quote:await quote()});assert.equal(loss1.status,200);assert.equal(loss1.data.success,false);assert.equal(loss1.data.bonusCount,0);assert.equal(loss1.data.user.loss_remainder,20);
+ const loss2=await call('/api/upgrade',{mode:'item',inventoryId:lossItem,targetId:'airdrop',quote:await quote()});assert.equal(loss2.data.success,false);assert.equal(loss2.data.bonusCount,1);assert.equal(loss2.data.user.loss_remainder,6);
+ const loss3Payload={mode:'coins',amount:64,targetId:'punisher_talisman',quote:await quote()};
+ const loss3=await call('/api/upgrade',loss3Payload);assert.equal(loss3.data.success,false);assert.equal(loss3.data.bonusCount,2);assert.equal(loss3.data.user.loss_remainder,10);
+ assert.equal((await call('/api/upgrade',loss3Payload)).status,409);
+ const win=await call('/api/upgrade',{mode:'coins',amount:10,targetId:'hydra_sphere',quote:await quote()});assert.equal(win.data.success,true);assert.equal(win.data.bonusCount,0);assert.equal(win.data.user.loss_remainder,10);
+ const bonusItems=(await call('/api/inventory')).data.items;assert.equal(bonusItems.filter(x=>x.item_id==='beast_sphere').length,3);
  }finally{child.kill();await new Promise(r=>child.once('exit',r));fs.rmSync(dir,{recursive:true,force:true})}
 });
 

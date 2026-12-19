@@ -94,7 +94,9 @@ const welcomeRewards=[{quantity:1,weight:60},{quantity:2,weight:30},{quantity:3,
 function distribution(items){return {items,total:items.reduce((sum,x)=>sum+x.weight,0)};}
 function pick(items){const d=distribution(items);let n=crypto.randomInt(d.total);return d.items.find(x=>(n-=x.weight)<0);}
 function odds(items){const d=distribution(items);return d.items.map(({id,name,value,rarity,icon,weight,quantity})=>({id,name,value,rarity,icon,weight,quantity,chance:weight/d.total*100}));}
-const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,welcome_next_at,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,welcome_used:Number(u.welcome_next_at>Date.now()),server_now:Date.now(),admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
+const LOSS_REWARD_THRESHOLD=30;
+if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='loss_remainder'))db.exec('ALTER TABLE users ADD COLUMN loss_remainder INTEGER NOT NULL DEFAULT 0 CHECK(loss_remainder>=0 AND loss_remainder<30)');
+const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,welcome_next_at,loss_remainder,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,welcome_used:Number(u.welcome_next_at>Date.now()),server_now:Date.now(),admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
 function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_id:item.id,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
@@ -205,8 +207,17 @@ if(url==='/api/upgrade'){
   if(!coins)db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);
   const basis=upgradeBasis(owned,target,q.penalty),chance=basis/100,roll=crypto.randomInt(10000)/100,success=roll<chance;
   db.prepare('DELETE FROM upgrade_quotes WHERE user_id=?').run(uid);
-  if(success)addItem(uid,target);log(uid,'Апгрейд',owned.item_name+' → '+target.name+': '+(success?'успех':'неудача'));
-  return {success,chance,roll,item:success?target:null};
+  let bonusCount=0;
+  if(success)addItem(uid,target);
+  log(uid,'Апгрейд',owned.item_name+' → '+target.name+': '+(success?'успех':'неудача'));
+  if(!success){
+   const total=db.prepare('SELECT loss_remainder FROM users WHERE id=?').get(uid).loss_remainder+owned.value;
+   bonusCount=Math.floor(total/LOSS_REWARD_THRESHOLD);
+   db.prepare('UPDATE users SET loss_remainder=? WHERE id=?').run(total%LOSS_REWARD_THRESHOLD,uid);
+   for(let i=0;i<bonusCount;i++)addItem(uid,itemById('beast_sphere'));
+   if(bonusCount)log(uid,'Бонус за потери','Сфера Бестии ×'+bonusCount);
+  }
+  return {success,chance,roll,item:success?target:null,bonusCount};
  });return send(res,200,{...result,user:getUser(uid)});
 }
 if(url==='/api/sell'){
