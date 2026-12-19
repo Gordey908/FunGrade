@@ -1,10 +1,10 @@
 const $=s=>document.querySelector(s);
-let me=null,inventory=[],catalog=[],cases=[],busy=false,upgrade=null,upgradeMode='item',serverOffset=0;
+let me=null,inventory=[],catalog=[],cases=[],busy=false,upgrade=null,upgradeMode='item',serverOffset=0,adminInventory=null;
 async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Content-Type':'application/json','X-FunGrade':'1'}});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
 async function action(fn){if(busy)return;busy=true;updateChance();updateWelcome();updateSelection();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance();updateWelcome();updateSelection()}}
-function updateUser(u){if(me?.id!==u?.id)$('#caseDrop').classList.add('hidden');me=u;if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);updateWelcome();if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
+function updateUser(u){if(me?.id!==u?.id){$('#caseDrop').classList.add('hidden');clearAdminInventory();$('#adminInventoryForm').reset();$('#adminReason').value='';}me=u;if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);updateWelcome();if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
 function updateWelcome(){
  const left=Math.max(0,(me?.welcome_next_at??0)-(Date.now()+serverOffset));const btn=$('#welcomeBtn'),state=$('#welcomeState');
  btn.disabled=busy||!me||left>0;btn.textContent=left?'Сундук на перезарядке':'Открыть бесплатно';
@@ -97,6 +97,23 @@ $('#showLogin').onclick=()=>{$('#registerForm').classList.add('hidden');$('#logi
 async function refresh(){const d=await api('/api/me');updateUser(d.user);let data={items:[],history:[],requests:[]};if(me)data=await api('/api/inventory');inventory=data.items;upgrade=data.upgrade??null;renderInventory();renderHistory(data)}
 $('#welcomeBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала создай аккаунт.');const d=await post('/api/welcome');await refresh();toast('Выпало: '+d.item.name)});
 $('#grantForm').onsubmit=e=>{e.preventDefault();action(async()=>{const data=Object.fromEntries(new FormData(e.target));try{const result=await post('/api/admin/grant',data);$('#grantResult').textContent='Начислено '+data.amount+' FC игроку '+data.nick+'. Баланс: '+result.coins+' FC.';await refresh();toast('Начисление успешно');}finally{e.target.elements.key.value=''}})};
+function clearAdminInventory(){adminInventory=null;$('#adminInventoryResult').classList.add('hidden');$('#adminItems').replaceChildren();$('#adminInventoryStatus').textContent='';$('#adminRemove').disabled=true}
+function selectedAdminIds(){return [...document.querySelectorAll('.admin-item-check:checked')].map(x=>Number(x.value))}
+function updateAdminRemove(){const n=selectedAdminIds().length;$('#adminRemove').disabled=!n||n>100;$('#adminRemove').textContent=n?'Удалить выбранные ('+n+')':'Удалить выбранные'}
+function renderAdminInventory(d){
+ adminInventory=d;$('#adminInventoryResult').classList.remove('hidden');$('#adminTarget').textContent=d.nick+' · '+d.items.length+' шт.';const list=$('#adminItems');list.replaceChildren();
+ if(!d.items.length)list.textContent='Инвентарь пуст.';
+ for(const x of d.items){const row=node('label',null,'admin-item');const check=node('input');check.type='checkbox';check.value=x.id;check.className='admin-item-check';check.onchange=updateAdminRemove;row.append(check,node('span',x.icon,'item-icon'),node('span',x.item_name),node('b',x.value+' FC'));list.append(row)}
+ updateAdminRemove();
+}
+$('#adminInventoryForm [name=nick]').oninput=clearAdminInventory;
+$('#adminInventoryForm').onsubmit=e=>{e.preventDefault();action(async()=>{const form=e.target,fields=Object.fromEntries(new FormData(form));clearAdminInventory();try{const d=await post('/api/admin/inventory',fields);renderAdminInventory(d)}finally{form.elements.key.value=''}})};
+$('#adminRemove').onclick=()=>action(async()=>{
+ if(!adminInventory)return;const ids=selectedAdminIds(),form=$('#adminInventoryForm'),key=form.elements.key.value;
+ if(!ids.length||ids.length>100)return;if(!key){toast('Введи секретный ключ владельца ещё раз.');form.elements.key.focus();return}
+ if(!confirm('Безвозвратно удалить '+ids.length+' предметов у '+adminInventory.nick+'?'))return;
+ try{const d=await post('/api/admin/remove-items',{nick:adminInventory.nick,key,inventoryIds:ids,reason:$('#adminReason').value});renderAdminInventory(d);$('#adminReason').value='';$('#adminInventoryStatus').textContent='Удалено предметов: '+d.removed;await refresh();toast('Предметы удалены')}finally{form.elements.key.value=''}
+});
 $('#registerForm').onsubmit=e=>{e.preventDefault();action(async()=>{await post('/api/register',Object.fromEntries(new FormData(e.target)));e.target.reset();await refresh();toast('Аккаунт создан! Тебя ждёт бесплатный сундук.')})};
 $('#loginForm').onsubmit=e=>{e.preventDefault();action(async()=>{await post('/api/login',Object.fromEntries(new FormData(e.target)));e.target.reset();await refresh();toast('С возвращением!')})};
 $('#logout').onclick=()=>action(async()=>{await post('/api/logout');await refresh();resetWheel();toast('Вы вышли')});

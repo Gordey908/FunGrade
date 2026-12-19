@@ -172,6 +172,26 @@ if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('us
 if(url==='/api/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(tok);cookie(res,'',0);return send(res,200,{ok:true});}
 if(url==='/api/profile'){const a=text(data.anarchy);if(!validAnarchy(a))throw fail(400,'Укажи анархию (2–40 символов).');db.prepare('UPDATE users SET anarchy=? WHERE id=?').run(a,uid);return send(res,200,{user:getUser(uid)});}
 if(url==='/api/welcome'){const item=tx(()=>{const now=Date.now();if(!db.prepare('UPDATE users SET welcome_used=1,welcome_next_at=? WHERE id=? AND welcome_next_at<=?').run(now+WELCOME_INTERVAL,uid,now).changes)throw fail(400,'Бесплатный сундук пока недоступен.');const x=pick(welcomeRewards);for(let i=0;i<x.quantity;i++)addItem(uid,itemById('golden_apple'));log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}
+if(url==='/api/admin/inventory'||url==='/api/admin/remove-items'){
+ limit('admin:'+uid,10,60000);
+ const key=typeof data.key==='string'?data.key:'',u=getUser(uid);
+ if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');
+ const nick=text(data.nick);if(!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи Minecraft ник.');
+ const target=db.prepare('SELECT id,nick FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');
+ if(url==='/api/admin/inventory')return send(res,200,{nick:target.nick,items:inventory(target.id)});
+ const raw=Array.isArray(data.inventoryIds)?data.inventoryIds:[],ids=[...new Set(raw)];
+ if(!ids.length||ids.length>100||ids.some(x=>!Number.isSafeInteger(x)||x<1))throw fail(400,'Выбери от 1 до 100 предметов.');
+ const reason=text(data.reason);if(reason.length>200)throw fail(400,'Причина: не более 200 символов.');
+ const removed=tx(()=>{
+  const items=inventory(target.id).filter(x=>ids.includes(x.id));
+  if(items.length!==ids.length)throw fail(409,'Инвентарь изменился. Найди игрока заново.');
+  for(const id of ids)db.prepare('DELETE FROM inventory WHERE user_id=? AND id=?').run(target.id,id);
+  const names=items.map(x=>x.item_name+' (#'+x.id+')').join(', '),detail=names+(reason?' · Причина: '+reason:'');
+  log(target.id,'Удаление владельцем',detail);log(uid,'Админ-удаление',target.nick+': '+detail);
+  return items.length;
+ });
+ return send(res,200,{ok:true,nick:target.nick,removed,items:inventory(target.id)});
+}
 if(url==='/api/admin/grant'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';const u=getUser(uid);if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');const amount=Number(data.amount),nick=text(data.nick);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000||!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи ник и целое число от 1 до 1000000.');const target=db.prepare('SELECT id FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');tx(()=>{db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(amount,target.id);log(target.id,'Начисление владельцем','+'+amount+' FC');log(uid,'Админ-начисление',nick+': +'+amount+' FC');});return send(res,200,{ok:true,coins:getUser(target.id).coins});}
 if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(weighted(box));addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
 if(url==='/api/upgrade'){
