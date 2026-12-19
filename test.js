@@ -32,6 +32,7 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  assert.equal((await call('/api/register',{...account,nick:'Player_2'})).status,409);
  assert.equal((await call('/api/case/open',{caseId:'starter'})).status,400);
  const welcome=await call('/api/welcome',{});assert.equal(welcome.status,200);
+ assert.ok(welcome.data.user.welcome_next_at-Date.now()>47*3600*1000);
  const quantity=welcome.data.item.quantity;assert.ok([1,2,3].includes(quantity));
  assert.equal(welcome.data.item.value,quantity);assert.equal(welcome.data.user.coins,0);
  const starterItems=(await call('/api/inventory')).data.items;
@@ -45,7 +46,11 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  await call('/api/logout',{});await call('/api/login',account);
  assert.equal((await call('/api/case/open',{caseId:'starter'})).data.user.coins,400);
  const inv=(await call('/api/inventory')).data.items;assert.equal(inv.length,quantity+1);
- const req=await call('/api/withdraw',{inventoryIds:[inv[0].id]});assert.equal(req.status,200);assert.match(req.data.telegramUrl,/t.me\/pashkoboss/);
+ const low=inv.find(x=>x.value===1);assert.equal((await call('/api/withdraw',{inventoryIds:[low.id]})).status,400);
+ const requestDb=new (require('node:sqlite').DatabaseSync)(path.join(dir,'fungrade-v2.sqlite'));const requestUser=requestDb.prepare('SELECT id FROM users WHERE nick=?').get(account.nick);
+ const requestItem=Number(requestDb.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(requestUser.id,'spawner_100').lastInsertRowid);
+ const req=await call('/api/withdraw',{inventoryIds:[requestItem]});assert.equal(req.status,200);assert.equal(req.data.total,57);assert.match(req.data.telegramUrl,/t.me\/pashkoboss/);
+ requestDb.prepare('DELETE FROM inventory WHERE id=?').run(requestItem);requestDb.close();
  const first=jar.get('fg');
  await call('/api/logout',{});assert.equal((await call('/api/inventory')).status,401);
  assert.equal((await call('/api/register',{...account,nick:'Player_2'})).status,201);assert.equal((await call('/api/admin/grant',{nick:'Player_2',amount:100,key:'test-secret-for-admin-only-1234567890'})).status,403);assert.equal((await call('/api/sell',{inventoryId:inv[0].id})).status,400);
@@ -88,6 +93,15 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  assert.equal((await call('/api/inventory')).data.items.length,balanceBefore+Number(coinResult.data.success));
  assert.equal((await call('/api/upgrade',payload)).status,409);
  assert.equal((await call('/api/me')).data.user.coins,coinsBefore-10);
+ const finalDb=new DatabaseSync(path.join(dir,'fungrade-v2.sqlite'));
+ finalDb.prepare('UPDATE users SET welcome_next_at=? WHERE id=?').run(Date.now()-1000,user.id);
+ const seedIds=['golden_apple','beast_sphere'].map(item=>Number(finalDb.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(user.id,item).lastInsertRowid));
+ finalDb.close();const nextWelcome=await call('/api/welcome',{});assert.equal(nextWelcome.status,200);assert.ok(nextWelcome.data.user.welcome_next_at>Date.now()+47*3600*1000);
+ assert.equal((await call('/api/welcome',{})).status,400);
+ assert.equal((await call('/api/sell',{inventoryIds:[seedIds[0],99999999]})).status,400);
+ assert.equal((await call('/api/me')).data.user.coins,coinsBefore-10);
+ const bulk=await call('/api/sell',{inventoryIds:[...seedIds,seedIds[0]]});assert.equal(bulk.status,200);assert.equal(bulk.data.total,6);assert.equal(bulk.data.sold,2);assert.equal(bulk.data.user.coins,coinsBefore-4);
+ assert.equal((await call('/api/sell',{inventoryIds:seedIds})).status,400);
  }finally{child.kill();await new Promise(r=>child.once('exit',r));fs.rmSync(dir,{recursive:true,force:true})}
 });
 

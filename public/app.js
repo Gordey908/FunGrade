@@ -1,10 +1,17 @@
 const $=s=>document.querySelector(s);
-let me=null,inventory=[],catalog=[],cases=[],busy=false,upgrade=null,upgradeMode='item';
+let me=null,inventory=[],catalog=[],cases=[],busy=false,upgrade=null,upgradeMode='item',serverOffset=0;
 async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Content-Type':'application/json','X-FunGrade':'1'}});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
-async function action(fn){if(busy)return;busy=true;updateChance();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance()}}
-function updateUser(u){if(me?.id!==u?.id)$('#caseDrop').classList.add('hidden');me=u;$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);$('#welcomeBtn').disabled=!!u?.welcome_used;$('#welcomeState').textContent=u?.welcome_used?'Уже открыт.':'От 1 до 3 зачарованных золотых яблок. Один сундук на аккаунт.';if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
+async function action(fn){if(busy)return;busy=true;updateChance();updateWelcome();updateSelection();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance();updateWelcome();updateSelection()}}
+function updateUser(u){if(me?.id!==u?.id)$('#caseDrop').classList.add('hidden');me=u;if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);updateWelcome();if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
+function updateWelcome(){
+ const left=Math.max(0,(me?.welcome_next_at??0)-(Date.now()+serverOffset));const btn=$('#welcomeBtn'),state=$('#welcomeState');
+ btn.disabled=busy||!me||left>0;btn.textContent=left?'Сундук на перезарядке':'Открыть бесплатно';
+ const seconds=Math.ceil(left/1000),hours=Math.floor(seconds/3600),mins=Math.floor(seconds%3600/60),secs=seconds%60;
+ state.textContent=left?'Следующий сундук через '+String(hours).padStart(2,'0')+':'+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0'):'От 1 до 3 зачарованных золотых яблок · каждые 48 часов';
+}
+setInterval(updateWelcome,1000);
 function node(tag,text,cls){const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el}
 function fillOdds(el,entries){
  el.replaceChildren();
@@ -15,22 +22,33 @@ function renderCases(){
  const grid=$('#caseGrid');grid.replaceChildren();
  cases.forEach((c,i)=>{
   const card=node('article',null,'case-card tier-'+i);
-  const art=node('div',null,'case-icon');art.append(node('div',null,'case-crate'));
-  card.append(art,node('h3',c.name),node('p',c.desc),node('div','💎 '+c.price+' FC','price'));
+  const art=node('div',null,'case-icon');const crate=node('div',null,'case-crate');crate.append(node('span',null,'crate-top'),node('span',null,'crate-front'),node('span',null,'crate-side'),node('span',null,'crate-latch'),node('span','FG','crate-emblem'));art.append(crate);
+  card.append(art,node('h3',c.name),node('p',c.desc),node('div','🪙 '+c.price+' FC','price'));
   const details=node('details');details.append(node('summary','Предметы и шансы'));const odds=node('div',null,'odds');fillOdds(odds,c.odds);details.append(odds);card.append(details);
   const button=node('button','Открыть кейс','btn primary case-open');
   button.onclick=()=>action(async()=>{if(!me)throw Error('Сначала войди в аккаунт.');button.disabled=true;try{const d=await post('/api/case/open',{caseId:c.id});const drop=$('#caseDrop');drop.replaceChildren(node('span',d.item.icon,'drop-icon'),node('div','Выпало: '+d.item.name+' · '+d.item.value+' FC','drop-name'));drop.classList.remove('hidden');toast('Выпало: '+d.item.name);await refresh()}finally{button.disabled=false}});
   card.append(button);grid.append(card);
  });
 }
-function renderInventory(){const list=$('#inventoryList');list.replaceChildren();if(!me||!inventory.length)list.textContent=me?'Инвентарь пуст. Открой первый кейс!':'Войди в аккаунт, чтобы увидеть инвентарь.';else inventory.forEach(x=>{const row=node('div',null,'inv-item');const check=node('input');check.type='checkbox';check.value=x.id;check.className='invcheck';check.setAttribute('aria-label','Выбрать '+x.item_name);const label=node('span');label.append(node('b',x.item_name),node('div',x.rarity,'rarity'));const sell=node('button','Продать','btn ghost sell');sell.onclick=()=>action(async()=>{if(!confirm('Обменять '+x.item_name+' на '+x.value+' FunCoin?'))return;await post('/api/sell',{inventoryId:x.id});await refresh();toast('FunCoin начислены')});row.append(check,node('span',x.icon,'item-icon'),label,node('span',x.value+' FC','meta'),sell);list.append(row)});renderUpgrade()}
+function renderInventory(){const list=$('#inventoryList');list.replaceChildren();if(!me||!inventory.length)list.textContent=me?'Инвентарь пуст. Открой первый кейс!':'Войди в аккаунт, чтобы увидеть инвентарь.';else inventory.forEach(x=>{const row=node('div',null,'inv-item');const check=node('input');check.type='checkbox';check.value=x.id;check.className='invcheck';check.setAttribute('aria-label','Выбрать '+x.item_name);check.onchange=updateSelection;const label=node('span');label.append(node('b',x.item_name),node('div',x.rarity,'rarity'));const sell=node('button','Продать','btn ghost sell');sell.onclick=()=>action(async()=>{if(!confirm('Обменять '+x.item_name+' на '+x.value+' FunCoin?'))return;await post('/api/sell',{inventoryId:x.id});await refresh();toast('FunCoin начислены')});row.append(check,node('span',x.icon,'item-icon'),label,node('span',x.value+' FC','meta'),sell);list.append(row)});renderUpgrade();updateSelection()}
+function selectedItems(){const ids=new Set([...document.querySelectorAll('.invcheck:checked')].map(x=>Number(x.value)));return inventory.filter(x=>ids.has(x.id))}
+function updateSelection(){
+ const items=selectedItems(),total=items.reduce((n,x)=>n+x.value,0);
+ $('#selectedTotal').textContent='Выбрано: '+items.length+' · '+total+' FC';
+ $('#sellSelected').disabled=busy||!items.length||items.length>100;
+ $('#withdrawBtn').disabled=busy||items.length>20||total<50;
+ $('#withdrawHint').textContent=items.length>20?'Для заявки выбери не более 20 предметов.':total>=50?'Минимум для демо-заявки достигнут.':'Демо-вывод: нужно ещё '+(50-total)+' FC стоимости.';
+ $('#selectAll').disabled=busy||!inventory.length;
+}
+$('#selectAll').onclick=()=>{const checks=[...document.querySelectorAll('.invcheck')];const full=checks.length>0&&checks.slice(0,100).every(c=>c.checked);checks.forEach((c,i)=>c.checked=!full&&i<100);updateSelection()};
+$('#sellSelected').onclick=()=>action(async()=>{const items=selectedItems(),total=items.reduce((n,x)=>n+x.value,0);if(!items.length||!confirm('Продать '+items.length+' предметов за '+total+' FC?'))return;const d=await post('/api/sell',{inventoryIds:items.map(x=>x.id)});await refresh();toast('Продано: '+d.sold+' · +'+d.total+' FC')});
 function renderUpgrade(){
  const s=$('#sourceItem'),previous=s.value;s.replaceChildren();inventory.forEach(x=>s.append(new Option(x.item_name+' · '+x.value+' FC',x.id)));if(!inventory.length)s.append(new Option('Сначала получи предмет',''));if([...s.options].some(x=>x.value===previous))s.value=previous;
  $('#coinAvailable').textContent='Доступно: '+(me?.coins??0)+' FC';$('#coinAmount').max=Math.max(1,Math.min(me?.coins??0,Math.max(1,...catalog.map(x=>x.value-1))));renderTargets();
 }
 function currentSource(){
  if(upgradeMode==='item')return inventory.find(x=>x.id===Number($('#sourceItem').value));
- const n=Number($('#coinAmount').value);return Number.isSafeInteger(n)&&n>0&&n<=(me?.coins??0)?{value:n,icon:'💎'}:null;
+ const n=Number($('#coinAmount').value);return Number.isSafeInteger(n)&&n>0&&n<=(me?.coins??0)?{value:n,icon:'🪙'}:null;
 }
 function renderTargets(){const t=$('#targetItem'),source=currentSource(),previous=t.value;t.replaceChildren();catalog.filter(x=>source&&x.value>source.value).forEach(x=>t.append(new Option(x.name+' · '+x.value+' FC',x.id)));if(!t.options.length)t.append(new Option('Нет доступной цели',''));if([...t.options].some(x=>x.value===previous))t.value=previous;updateChance()}
 function setUpgradeMode(mode){upgradeMode=mode;$('.source-slot').setAttribute('data-source',mode);$('#sourceLabel').textContent=mode==='coins'?'Твои FunCoin':'Твой предмет';$('#sourceLabel').htmlFor=mode==='coins'?'coinAmount':'sourceItem';$('#sourceItem').classList.toggle('hidden',mode==='coins');$('#coinFields').classList.toggle('hidden',mode!=='coins');for(const btn of document.querySelectorAll('.mode')){btn.classList.toggle('active',btn.dataset.mode===mode);btn.setAttribute('aria-pressed',String(btn.dataset.mode===mode))}resetWheel();renderTargets()}
@@ -60,7 +78,7 @@ function selectedChance(){
 function updateChance(){
  const chance=selectedChance(),source=currentSource(),target=catalog.find(x=>x.id===$('#targetItem').value);
  $('#upgradeBtn').disabled=busy||chance===null;$('#sourceItem').disabled=busy;$('#targetItem').disabled=busy;$('#coinAmount').disabled=busy;document.querySelectorAll('.mode').forEach(b=>b.disabled=busy);
- $('#sourceArt').textContent=source?.icon??(upgradeMode==='coins'?'💎':'⬡');$('#targetArt').textContent=target?.icon??'⬡';
+ $('#sourceArt').textContent=source?.icon??(upgradeMode==='coins'?'🪙':'⬡');$('#targetArt').textContent=target?.icon??'⬡';
  $('#sourceValue').textContent=source?source.value+' FC':'— FC';$('#targetValue').textContent=target?target.value+' FC':'— FC';
  $('#chance').textContent=chance===null?(upgradeMode==='coins'?'Введи доступную сумму и выбери цель':'Выбери предмет и цель'):'Следующая попытка: '+chance+'% · '+(upgradeMode==='coins'?'Сумма FC будет списана':'Предмет будет потрачен');
  if(!lastRoll){$('#wheelPercent').textContent=chance===null?'—':chance+'%';$('#wheelCaption').textContent='Шанс успеха';drawWheel(chance)}

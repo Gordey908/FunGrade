@@ -20,6 +20,15 @@ CREATE TABLE IF NOT EXISTS inventory(id INTEGER PRIMARY KEY AUTOINCREMENT,user_i
 CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),nick TEXT NOT NULL,anarchy TEXT NOT NULL,items TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),action TEXT NOT NULL,detail TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);`);
 if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='welcome_used')) db.exec('ALTER TABLE users ADD COLUMN welcome_used INTEGER NOT NULL DEFAULT 0');
+const WELCOME_INTERVAL=48*60*60*1000, MIN_WITHDRAW=50;
+if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='welcome_next_at')){
+ db.exec('BEGIN IMMEDIATE');
+ try{
+  db.exec('ALTER TABLE users ADD COLUMN welcome_next_at INTEGER NOT NULL DEFAULT 0');
+  db.prepare("UPDATE users SET welcome_next_at=COALESCE((SELECT MAX(unixepoch(created_at))*1000 FROM history WHERE user_id=users.id AND action='Бесплатный сундук'),?)+? WHERE welcome_used=1").run(Date.now(),WELCOME_INTERVAL);
+  db.exec('COMMIT');
+ }catch(e){db.exec('ROLLBACK');throw e;}
+}
 if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='owner')) db.exec('ALTER TABLE users ADD COLUMN owner INTEGER NOT NULL DEFAULT 0 CHECK(owner IN (0,1))');
 db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS registrations(user_id INTEGER PRIMARY KEY REFERENCES users(id),network TEXT NOT NULL,device TEXT NOT NULL);
@@ -85,7 +94,7 @@ const welcomeRewards=[{quantity:1,weight:60},{quantity:2,weight:30},{quantity:3,
 function distribution(items){return {items,total:items.reduce((sum,x)=>sum+x.weight,0)};}
 function pick(items){const d=distribution(items);let n=crypto.randomInt(d.total);return d.items.find(x=>(n-=x.weight)<0);}
 function odds(items){const d=distribution(items);return d.items.map(({id,name,value,rarity,icon,weight,quantity})=>({id,name,value,rarity,icon,weight,quantity,chance:weight/d.total*100}));}
-const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
+const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,welcome_next_at,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,welcome_used:Number(u.welcome_next_at>Date.now()),server_now:Date.now(),admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
 function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_id:item.id,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
@@ -162,7 +171,7 @@ const u=db.prepare('SELECT id,hash FROM users WHERE nick=?').get(nick);if(!(awai
 if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('user:'+uid,40,60000);
 if(url==='/api/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(tok);cookie(res,'',0);return send(res,200,{ok:true});}
 if(url==='/api/profile'){const a=text(data.anarchy);if(!validAnarchy(a))throw fail(400,'Укажи анархию (2–40 символов).');db.prepare('UPDATE users SET anarchy=? WHERE id=?').run(a,uid);return send(res,200,{user:getUser(uid)});}
-if(url==='/api/welcome'){const item=tx(()=>{if(!db.prepare('UPDATE users SET welcome_used=1 WHERE id=? AND welcome_used=0').run(uid).changes)throw fail(400,'Бесплатный сундук уже открыт.');const x=pick(welcomeRewards);for(let i=0;i<x.quantity;i++)addItem(uid,itemById('golden_apple'));log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}
+if(url==='/api/welcome'){const item=tx(()=>{const now=Date.now();if(!db.prepare('UPDATE users SET welcome_used=1,welcome_next_at=? WHERE id=? AND welcome_next_at<=?').run(now+WELCOME_INTERVAL,uid,now).changes)throw fail(400,'Бесплатный сундук пока недоступен.');const x=pick(welcomeRewards);for(let i=0;i<x.quantity;i++)addItem(uid,itemById('golden_apple'));log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}
 if(url==='/api/admin/grant'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';const u=getUser(uid);if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');const amount=Number(data.amount),nick=text(data.nick);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000||!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи ник и целое число от 1 до 1000000.');const target=db.prepare('SELECT id FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');tx(()=>{db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(amount,target.id);log(target.id,'Начисление владельцем','+'+amount+' FC');log(uid,'Админ-начисление',nick+': +'+amount+' FC');});return send(res,200,{ok:true,coins:getUser(target.id).coins});}
 if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(weighted(box));addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
 if(url==='/api/upgrade'){
@@ -180,8 +189,15 @@ if(url==='/api/upgrade'){
   return {success,chance,roll,item:success?target:null};
  });return send(res,200,{...result,user:getUser(uid)});
 }
-if(url==='/api/sell'){const id=Number(data.inventoryId);tx(()=>{const item=inventory(uid).find(x=>x.id===id);if(!item)throw fail(400,'Предмет не найден.');db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(item.value,uid);log(uid,'Продажа',item.item_name);});return send(res,200,{user:getUser(uid)});}
-if(url==='/api/withdraw'){const ids=Array.isArray(data.inventoryIds)?[...new Set(data.inventoryIds.map(Number))]:[];if(!ids.length||ids.length>20||ids.some(x=>!Number.isSafeInteger(x)))throw fail(400,'Выбери 1–20 предметов.');const u=getUser(uid),items=inventory(uid).filter(x=>ids.includes(x.id));if(items.length!==ids.length)throw fail(400,'Предметы недоступны.');const names=items.map(x=>x.item_name);const requestId=db.prepare('INSERT INTO requests(user_id,nick,anarchy,items) VALUES(?,?,?,?)').run(uid,u.nick,u.anarchy,JSON.stringify(names)).lastInsertRowid;return send(res,200,{ok:true,requestId,telegramUrl:'https://t.me/pashkoboss?text='+encodeURIComponent(`Демо-заявка FunGrade #${requestId}\nНик: ${u.nick}\nАнархия: ${u.anarchy}\nПредметы: ${names.join(', ')}\nБез реальной выдачи.`)});}
+if(url==='/api/sell'){
+ const raw=Array.isArray(data.inventoryIds)?data.inventoryIds:[data.inventoryId];
+ const ids=[...new Set(raw.map(Number))];if(!ids.length||ids.length>100||ids.some(x=>!Number.isSafeInteger(x)||x<1))throw fail(400,'Выбери от 1 до 100 предметов.');
+ const total=tx(()=>{const items=inventory(uid).filter(x=>ids.includes(x.id));if(items.length!==ids.length)throw fail(400,'Предметы недоступны.');const sum=items.reduce((n,x)=>n+x.value,0);
+ for(const id of ids)db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);
+ db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(sum,uid);log(uid,'Продажа',items.map(x=>x.item_name).join(', ')+' · +'+sum+' FC');return sum;});
+ return send(res,200,{user:getUser(uid),sold:ids.length,total});
+}
+if(url==='/api/withdraw'){const ids=Array.isArray(data.inventoryIds)?[...new Set(data.inventoryIds.map(Number))]:[];if(!ids.length||ids.length>20||ids.some(x=>!Number.isSafeInteger(x)))throw fail(400,'Выбери 1–20 предметов.');const u=getUser(uid),items=inventory(uid).filter(x=>ids.includes(x.id));if(items.length!==ids.length)throw fail(400,'Предметы недоступны.');const total=items.reduce((n,x)=>n+x.value,0);if(total<MIN_WITHDRAW)throw fail(400,'Минимальная стоимость заявки: 50 FC.');const names=items.map(x=>x.item_name);const requestId=db.prepare('INSERT INTO requests(user_id,nick,anarchy,items) VALUES(?,?,?,?)').run(uid,u.nick,u.anarchy,JSON.stringify(names)).lastInsertRowid;return send(res,200,{ok:true,requestId,total,telegramUrl:'https://t.me/pashkoboss?text='+encodeURIComponent(`Демо-заявка FunGrade #${requestId}\nНик: ${u.nick}\nАнархия: ${u.anarchy}\nПредметы: ${names.join(', ')}\nСтоимость: ${total} FC\nБез реальной выдачи.`)});}
 throw fail(404,'Не найдено.');
 }catch(e){if(!e.status)console.error(e);if(!res.headersSent)send(res,e.status||500,{error:e.status?e.message:'Внутренняя ошибка.'});else res.end();}});
 async function start(){
