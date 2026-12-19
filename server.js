@@ -26,21 +26,38 @@ const scrypt = promisify(crypto.scrypt);
 const tokenHash = t=>crypto.createHash('sha256').update(t).digest('hex');
 async function hashPassword(p,salt=crypto.randomBytes(16).toString('hex')) { return salt+':'+(await scrypt(p,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex'); }
 async function verify(p,h) {const calculated=await hashPassword(p,h.split(':')[0]);return crypto.timingSafeEqual(Buffer.from(calculated),Buffer.from(h));}
+// Retain existing IDs so previously owned items remain valid at their new prices.
 const catalog=[
-{id:'crusher_set',name:'Сет Крушителя',rarity:'Мифический',value:1800,weight:2,icon:'🛡️'},
-{id:'crusher_talisman',name:'Талисман Крушителя',rarity:'Легендарный',value:950,weight:5,icon:'🔱'},
-{id:'punisher_talisman',name:'Талисман Карателя',rarity:'Легендарный',value:850,weight:6,icon:'⚔️'},
-{id:'titan_sphere',name:'Сфера Титана',rarity:'Эпический',value:480,weight:12,icon:'🔮'},
-{id:'satyr_sphere',name:'Сфера Сатира',rarity:'Эпический',value:420,weight:14,icon:'🟣'},
-{id:'beast_sphere',name:'Сфера Бестии',rarity:'Редкий',value:220,weight:25,icon:'🟢'},
-{id:'golden_apple',name:'Золотое яблоко',rarity:'Обычный',value:60,weight:36,icon:'🍏'},
-{id:'kom_apple',name:'Комовское яблоко',rarity:'Обычный',value:3,weight:50,icon:'🍎'}];
+{id:'golden_apple',name:'Зачарованное золотое яблоко',rarity:'Обычный',value:1,icon:'🍏'},
+{id:'kom_apple',name:'Комовское яблоко',rarity:'Обычный',value:3,icon:'🍎'},
+{id:'beast_sphere',name:'Сфера Бестии',rarity:'Редкий',value:5,icon:'🟢'},
+{id:'chaos',name:'Хаоска',rarity:'Редкий',value:7,icon:'🌀'},
+{id:'ares_sphere',name:'Сфера Ареса',rarity:'Редкий',value:10,icon:'🔴'},
+{id:'sleeping_potion',name:'Снотворное',rarity:'Редкий',value:12,icon:'🧪'},
+{id:'rage_talisman',name:'Талисман Ярости',rarity:'Редкий',value:12,icon:'🔥'},
+{id:'hydra_sphere',name:'Сфера Гидры',rarity:'Редкий',value:14,icon:'🔵'},
+{id:'netherite_set_z5',name:'Фулл Нерка З5 (без меча)',rarity:'Эпический',value:16,icon:'🛡️'},
+{id:'airdrop',name:'Аирдроп',rarity:'Эпический',value:21,icon:'📦'},
+{id:'crusher_pickaxe',name:'Кирка Круша',rarity:'Эпический',value:26,icon:'⛏️'},
+{id:'crusher_sword',name:'Меч Крушителя',rarity:'Эпический',value:32,icon:'⚔️'},
+{id:'damager',name:'Дамагер',rarity:'Эпический',value:32,icon:'💥'},
+{id:'divine_touch',name:'Божье Касание',rarity:'Эпический',value:33,icon:'✨'},
+{id:'crusher_set',name:'Фулл Сет Круша (без меча)',rarity:'Эпический',value:34,icon:'🛡️'},
+{id:'crusher_mace',name:'Булава Крушителя',rarity:'Эпический',value:37,icon:'🔨'},
+{id:'chunk_loader_3x3',name:'Прогрузчик чанков 3х3',rarity:'Эпический',value:39,icon:'🧱'},
+{id:'spawner_100',name:'Спавнер 100%',rarity:'Легендарный',value:57,icon:'🕸️'},
+{id:'punisher_talisman',name:'Талисман Карателя',rarity:'Легендарный',value:179,icon:'⚔️'},
+{id:'crusher_talisman',name:'Талисман Крушителя',rarity:'Легендарный',value:197,icon:'🔱'},
+{id:'satyr_sphere',name:'Сфера Сатира',rarity:'Эпический',value:420,icon:'🟣'},
+{id:'titan_sphere',name:'Сфера Титана',rarity:'Эпический',value:480,icon:'🔮'}];
 const cases=[{id:'starter',name:'Кейс новичка',price:100,desc:'Стартовый набор предметов',boost:1},{id:'warrior',name:'Кейс воина',price:350,desc:'Больше шансов на редкие трофеи',boost:1.5},{id:'legend',name:'Легендарный кейс',price:900,desc:'Шанс на самые ценные предметы',boost:2}];
 const itemById=id=>catalog.find(x=>x.id===id);
-const weighted=box=>catalog.map(x=>({...x,weight:Math.round(x.weight*box.boost**(x.value>=850?2:x.value>=420?1:0))}));
-function distribution(box){const items=weighted(box);return {items,total:items.reduce((sum,x)=>sum+x.weight,0)};}
-function pick(box){const {items,total}=distribution(box);let n=crypto.randomInt(total);return items.find(x=>(n-=x.weight)<0);}
-function odds(box){const {items,total}=distribution(box);return items.map(({id,name,value,rarity,icon,weight})=>({id,name,value,rarity,icon,weight,chance:weight/total*100}));}
+// More expensive items get lower weights in every paid case; premium cases flatten the distribution.
+const weighted=box=>catalog.map(x=>({...x,weight:Math.max(1,Math.round(10000/x.value**(1/box.boost)))}));
+const welcomeRewards=[{quantity:1,weight:60},{quantity:2,weight:30},{quantity:3,weight:10}].map(({quantity,weight})=>({...itemById('golden_apple'),quantity,weight,value:quantity,name:'Зачарованное золотое яблоко ×'+quantity}));
+function distribution(items){return {items,total:items.reduce((sum,x)=>sum+x.weight,0)};}
+function pick(items){const d=distribution(items);let n=crypto.randomInt(d.total);return d.items.find(x=>(n-=x.weight)<0);}
+function odds(items){const d=distribution(items);return d.items.map(({id,name,value,rarity,icon,weight,quantity})=>({id,name,value,rarity,icon,weight,quantity,chance:weight/d.total*100}));}
 const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used FROM users WHERE id=?').get(id);return u?{...u,admin:adminEnabled&&u.nick.toLowerCase()===adminNick}:null;};
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
@@ -70,7 +87,7 @@ if(!url.startsWith('/api/'))throw fail(404,'Страница не найдена
 const tok=session(req), uid=tok?db.prepare('SELECT user_id FROM sessions WHERE token=? AND expires>?').get(tok,Date.now())?.user_id:null;
 if(req.method==='GET'){
 if(url==='/api/me')return send(res,200,{user:uid?getUser(uid):null});
-if(url==='/api/catalog')return send(res,200,{catalog,cases:cases.map(b=>({...b,odds:odds(b)})),welcomeOdds:odds(cases[0])});
+if(url==='/api/catalog')return send(res,200,{catalog,cases:cases.map(b=>({...b,odds:odds(weighted(b))})),welcomeOdds:odds(welcomeRewards)});
 if(url==='/api/inventory'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,{items:inventory(uid),history:db.prepare('SELECT action,detail,created_at FROM history WHERE user_id=? ORDER BY id DESC LIMIT 15').all(uid),requests:db.prepare('SELECT id,items,anarchy,created_at FROM requests WHERE user_id=? ORDER BY id DESC LIMIT 20').all(uid)});}
 throw fail(404,'Не найдено.');}
 if(req.method!=='POST')throw fail(405,'Метод недоступен.');
@@ -89,9 +106,9 @@ const u=db.prepare('SELECT id,hash FROM users WHERE nick=?').get(nick);if(!(awai
 if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('user:'+uid,40,60000);
 if(url==='/api/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(tok);cookie(res,'',0);return send(res,200,{ok:true});}
 if(url==='/api/profile'){const a=text(data.anarchy);if(!validAnarchy(a))throw fail(400,'Укажи анархию (2–40 символов).');db.prepare('UPDATE users SET anarchy=? WHERE id=?').run(a,uid);return send(res,200,{user:getUser(uid)});}
-if(url==='/api/welcome'){const item=tx(()=>{if(!db.prepare('UPDATE users SET welcome_used=1 WHERE id=? AND welcome_used=0').run(uid).changes)throw fail(400,'Бесплатный сундук уже открыт.');const x=pick(cases[0]);addItem(uid,x);log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}
+if(url==='/api/welcome'){const item=tx(()=>{if(!db.prepare('UPDATE users SET welcome_used=1 WHERE id=? AND welcome_used=0').run(uid).changes)throw fail(400,'Бесплатный сундук уже открыт.');const x=pick(welcomeRewards);for(let i=0;i<x.quantity;i++)addItem(uid,itemById('golden_apple'));log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}
 if(url==='/api/admin/grant'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';const u=getUser(uid);if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');const amount=Number(data.amount),nick=text(data.nick);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000||!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи ник и целое число от 1 до 1000000.');const target=db.prepare('SELECT id FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');tx(()=>{db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(amount,target.id);log(target.id,'Начисление владельцем','+'+amount+' FC');log(uid,'Админ-начисление',nick+': +'+amount+' FC');});return send(res,200,{ok:true,coins:getUser(target.id).coins});}
-if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(box);addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
+if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(weighted(box));addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
 if(url==='/api/upgrade'){const id=Number(data.inventoryId), target=itemById(data.targetId);const result=tx(()=>{const owned=inventory(uid).find(x=>x.id===id);if(!owned||!target||target.value<=owned.value)throw fail(400,'Выбери свой предмет и более дорогую цель.');const chance=Math.max(3,Math.min(75,Math.floor(owned.value/target.value*75)));const roll=crypto.randomInt(100);const success=roll<chance;db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);if(success)addItem(uid,target);log(uid,'Апгрейд',owned.item_name+' → '+target.name+': '+(success?'успех':'неудача'));return {success,chance,roll,item:success?target:null};});return send(res,200,{...result,user:getUser(uid)});}
 if(url==='/api/sell'){const id=Number(data.inventoryId);tx(()=>{const item=inventory(uid).find(x=>x.id===id);if(!item)throw fail(400,'Предмет не найден.');db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(item.value,uid);log(uid,'Продажа',item.item_name);});return send(res,200,{user:getUser(uid)});}
 if(url==='/api/withdraw'){const ids=Array.isArray(data.inventoryIds)?[...new Set(data.inventoryIds.map(Number))]:[];if(!ids.length||ids.length>20||ids.some(x=>!Number.isSafeInteger(x)))throw fail(400,'Выбери 1–20 предметов.');const u=getUser(uid),items=inventory(uid).filter(x=>ids.includes(x.id));if(items.length!==ids.length)throw fail(400,'Предметы недоступны.');const names=items.map(x=>x.item_name);const requestId=db.prepare('INSERT INTO requests(user_id,nick,anarchy,items) VALUES(?,?,?,?)').run(uid,u.nick,u.anarchy,JSON.stringify(names)).lastInsertRowid;return send(res,200,{ok:true,requestId,telegramUrl:'https://t.me/pashkoboss?text='+encodeURIComponent(`Демо-заявка FunGrade #${requestId}\nНик: ${u.nick}\nАнархия: ${u.anarchy}\nПредметы: ${names.join(', ')}\nБез реальной выдачи.`)});}

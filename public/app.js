@@ -4,7 +4,7 @@ async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Conte
 const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
 async function action(fn){if(busy)return;busy=true;updateChance();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance()}}
-function updateUser(u){me=u;$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);$('#welcomeBtn').disabled=!!u?.welcome_used;$('#welcomeState').textContent=u?.welcome_used?'Уже открыт.':'Один на аккаунт, без оплаты.';if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
+function updateUser(u){me=u;$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);$('#welcomeBtn').disabled=!!u?.welcome_used;$('#welcomeState').textContent=u?.welcome_used?'Уже открыт.':'От 1 до 3 зачарованных золотых яблок. Один сундук на аккаунт.';if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
 function node(tag,text,cls){const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el}
 function fillOdds(el,entries){
  el.replaceChildren();
