@@ -101,7 +101,8 @@ function upgradePreview(uid,items){
   const source=itemById(id);chances[id]={};
   for(const target of catalog)if(target.value>source.value)chances[id][target.id]=upgradeBasis(source,target,q.penalty)/100;
  }
- return {token:q.token,chances};
+ const coinChances={};for(let base=3;base<=75;base++)coinChances[base]=base*(100-q.penalty)/100;
+ return {token:q.token,chances,coinChances};
 }
 function tx(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
 const lifetime=7*86400000;
@@ -164,7 +165,21 @@ if(url==='/api/profile'){const a=text(data.anarchy);if(!validAnarchy(a))throw fa
 if(url==='/api/welcome'){const item=tx(()=>{if(!db.prepare('UPDATE users SET welcome_used=1 WHERE id=? AND welcome_used=0').run(uid).changes)throw fail(400,'Бесплатный сундук уже открыт.');const x=pick(welcomeRewards);for(let i=0;i<x.quantity;i++)addItem(uid,itemById('golden_apple'));log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}
 if(url==='/api/admin/grant'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';const u=getUser(uid);if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');const amount=Number(data.amount),nick=text(data.nick);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000||!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи ник и целое число от 1 до 1000000.');const target=db.prepare('SELECT id FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');tx(()=>{db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(amount,target.id);log(target.id,'Начисление владельцем','+'+amount+' FC');log(uid,'Админ-начисление',nick+': +'+amount+' FC');});return send(res,200,{ok:true,coins:getUser(target.id).coins});}
 if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(weighted(box));addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
-if(url==='/api/upgrade'){const id=Number(data.inventoryId), target=itemById(data.targetId);const result=tx(()=>{const owned=inventory(uid).find(x=>x.id===id);if(!owned||!target||target.value<=owned.value)throw fail(400,'Выбери свой предмет и более дорогую цель.');const q=upgradeQuote(uid);if(data.quote!==q.token)throw fail(409,'Шанс обновился. Обнови страницу перед попыткой.');const basis=upgradeBasis(owned,target,q.penalty),chance=basis/100,roll=crypto.randomInt(10000)/100;const success=roll<chance;db.prepare('DELETE FROM upgrade_quotes WHERE user_id=?').run(uid);db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);if(success)addItem(uid,target);log(uid,'Апгрейд',owned.item_name+' → '+target.name+': '+(success?'успех':'неудача'));return {success,chance,roll,item:success?target:null};});return send(res,200,{...result,user:getUser(uid)});}
+if(url==='/api/upgrade'){
+ const id=Number(data.inventoryId),target=itemById(data.targetId),coins=data.mode==='coins',amount=data.amount;
+ if(data.mode!==undefined&&!['coins','item'].includes(data.mode))throw fail(400,'Неизвестный режим.');
+ const result=tx(()=>{
+  const owned=coins?(Number.isSafeInteger(amount)&&amount>0?{value:amount,item_name:amount+' FC'}:null):inventory(uid).find(x=>x.id===id);
+  if(!owned||!target||target.value<=owned.value)throw fail(400,'Выбери предмет или целую сумму FC и более дорогую цель.');
+  const q=upgradeQuote(uid);if(data.quote!==q.token)throw fail(409,'Шанс обновился. Обнови страницу перед попыткой.');
+  if(coins&&!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(amount,uid,amount).changes)throw fail(400,'Недостаточно FunCoin.');
+  if(!coins)db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);
+  const basis=upgradeBasis(owned,target,q.penalty),chance=basis/100,roll=crypto.randomInt(10000)/100,success=roll<chance;
+  db.prepare('DELETE FROM upgrade_quotes WHERE user_id=?').run(uid);
+  if(success)addItem(uid,target);log(uid,'Апгрейд',owned.item_name+' → '+target.name+': '+(success?'успех':'неудача'));
+  return {success,chance,roll,item:success?target:null};
+ });return send(res,200,{...result,user:getUser(uid)});
+}
 if(url==='/api/sell'){const id=Number(data.inventoryId);tx(()=>{const item=inventory(uid).find(x=>x.id===id);if(!item)throw fail(400,'Предмет не найден.');db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(item.value,uid);log(uid,'Продажа',item.item_name);});return send(res,200,{user:getUser(uid)});}
 if(url==='/api/withdraw'){const ids=Array.isArray(data.inventoryIds)?[...new Set(data.inventoryIds.map(Number))]:[];if(!ids.length||ids.length>20||ids.some(x=>!Number.isSafeInteger(x)))throw fail(400,'Выбери 1–20 предметов.');const u=getUser(uid),items=inventory(uid).filter(x=>ids.includes(x.id));if(items.length!==ids.length)throw fail(400,'Предметы недоступны.');const names=items.map(x=>x.item_name);const requestId=db.prepare('INSERT INTO requests(user_id,nick,anarchy,items) VALUES(?,?,?,?)').run(uid,u.nick,u.anarchy,JSON.stringify(names)).lastInsertRowid;return send(res,200,{ok:true,requestId,telegramUrl:'https://t.me/pashkoboss?text='+encodeURIComponent(`Демо-заявка FunGrade #${requestId}\nНик: ${u.nick}\nАнархия: ${u.anarchy}\nПредметы: ${names.join(', ')}\nБез реальной выдачи.`)});}
 throw fail(404,'Не найдено.');

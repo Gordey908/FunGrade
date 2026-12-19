@@ -76,6 +76,18 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  assert.ok(!after.some(x=>x.id===id));
  assert.equal(after.filter(x=>x.item_id==='beast_sphere').length,before+Number(upgrade.data.success));
  assert.equal((await call('/api/upgrade',{inventoryId:id,targetId:'beast_sphere'})).status,400);
+ const coinPreview=(await call('/api/inventory')).data.upgrade,coinsBefore=(await call('/api/me')).data.user.coins;
+ const balanceBefore=(await call('/api/inventory')).data.items.length;
+ const payload={mode:'coins',amount:10,targetId:'hydra_sphere',quote:coinPreview.token};
+ for(const amount of [-1,0,1.5,14,999999])assert.equal((await call('/api/upgrade',{...payload,amount})).status,400);
+ assert.equal((await call('/api/upgrade',{...payload,quote:'wrong'})).status,409);
+ assert.equal((await call('/api/me')).data.user.coins,coinsBefore);
+ const coinResult=await call('/api/upgrade',payload);
+ assert.equal(coinResult.status,200);assert.equal(coinResult.data.chance,coinPreview.coinChances[Math.floor(10/14*75)]);
+ assert.equal(coinResult.data.user.coins,coinsBefore-10);
+ assert.equal((await call('/api/inventory')).data.items.length,balanceBefore+Number(coinResult.data.success));
+ assert.equal((await call('/api/upgrade',payload)).status,409);
+ assert.equal((await call('/api/me')).data.user.coins,coinsBefore-10);
  }finally{child.kill();await new Promise(r=>child.once('exit',r));fs.rmSync(dir,{recursive:true,force:true})}
 });
 
