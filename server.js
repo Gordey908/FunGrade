@@ -35,6 +35,13 @@ const normalizeIP=x=>String(x||'').replace(/^::ffff:/i,'');
 const trustedProxy=normalizeIP(process.env.TRUSTED_PROXY_IP);
 if(trustedProxy&&!isIP(trustedProxy))throw Error('TRUSTED_PROXY_IP must be one exact proxy IP');
 function clientIP(req){
+ // Railway public HTTP edge overwrites X-Real-IP. Enable ONLY for an isolated
+ // environment with no untrusted private services or public TCP proxy.
+ if(prod && process.env.RAILWAY_EDGE_IP==='1'){
+  const edgeIP=normalizeIP(req.headers['x-real-ip']);
+  if(!isIP(edgeIP))throw fail(403,'Невозможно определить сетевой адрес.');
+  return edgeIP;
+ }
  const socketIP=normalizeIP(req.socket.remoteAddress);
  if(!trustedProxy||socketIP!==trustedProxy)return socketIP;
  const forwarded=normalizeIP(String(req.headers['x-forwarded-for']||'').split(',').at(-1).trim());
@@ -161,5 +168,6 @@ async function start(){
  server.listen(Number(process.env.PORT??3000),()=>console.log('FunGrade listening on '+server.address().port));
 }
 start().catch(e=>{console.error(e.message);process.exit(1)});
+
 
 
