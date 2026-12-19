@@ -28,8 +28,7 @@ async function hashPassword(p,salt=crypto.randomBytes(16).toString('hex')) { ret
 async function verify(p,h) {const calculated=await hashPassword(p,h.split(':')[0]);return crypto.timingSafeEqual(Buffer.from(calculated),Buffer.from(h));}
 // Retain existing IDs so previously owned items remain valid at their new prices.
 const catalog=[
-{id:'golden_apple',name:'Зачарованное золотое яблоко',rarity:'Обычный',value:1,icon:'🍏'},
-{id:'kom_apple',name:'Комовское яблоко',rarity:'Обычный',value:3,icon:'🍎'},
+{id:'golden_apple',name:'Зачарованное золотое яблоко (Комовское)',rarity:'Обычный',value:1,icon:'🍏'},
 {id:'beast_sphere',name:'Сфера Бестии',rarity:'Редкий',value:5,icon:'🟢'},
 {id:'chaos',name:'Хаоска',rarity:'Редкий',value:7,icon:'🌀'},
 {id:'ares_sphere',name:'Сфера Ареса',rarity:'Редкий',value:10,icon:'🔴'},
@@ -51,17 +50,18 @@ const catalog=[
 {id:'satyr_sphere',name:'Сфера Сатира',rarity:'Эпический',value:420,icon:'🟣'},
 {id:'titan_sphere',name:'Сфера Титана',rarity:'Эпический',value:480,icon:'🔮'}];
 const cases=[{id:'starter',name:'Кейс новичка',price:100,desc:'Стартовый набор предметов',boost:1},{id:'warrior',name:'Кейс воина',price:350,desc:'Больше шансов на редкие трофеи',boost:1.5},{id:'legend',name:'Легендарный кейс',price:900,desc:'Шанс на самые ценные предметы',boost:2}];
-const itemById=id=>catalog.find(x=>x.id===id);
+// Legacy kom_apple inventory rows resolve to the same canonical apple.
+const itemById=id=>catalog.find(x=>x.id===(id==='kom_apple'?'golden_apple':id));
 // More expensive items get lower weights in every paid case; premium cases flatten the distribution.
 const weighted=box=>catalog.map(x=>({...x,weight:Math.max(1,Math.round(10000/x.value**(1/box.boost)))}));
-const welcomeRewards=[{quantity:1,weight:60},{quantity:2,weight:30},{quantity:3,weight:10}].map(({quantity,weight})=>({...itemById('golden_apple'),quantity,weight,value:quantity,name:'Зачарованное золотое яблоко ×'+quantity}));
+const welcomeRewards=[{quantity:1,weight:60},{quantity:2,weight:30},{quantity:3,weight:10}].map(({quantity,weight})=>({...itemById('golden_apple'),quantity,weight,value:quantity,name:itemById('golden_apple').name+' ×'+quantity}));
 function distribution(items){return {items,total:items.reduce((sum,x)=>sum+x.weight,0)};}
 function pick(items){const d=distribution(items);let n=crypto.randomInt(d.total);return d.items.find(x=>(n-=x.weight)<0);}
 function odds(items){const d=distribution(items);return d.items.map(({id,name,value,rarity,icon,weight,quantity})=>({id,name,value,rarity,icon,weight,quantity,chance:weight/d.total*100}));}
 const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used FROM users WHERE id=?').get(id);return u?{...u,admin:adminEnabled&&u.nick.toLowerCase()===adminNick}:null;};
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
-function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
+function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_id:item.id,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
 function tx(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
 const lifetime=7*86400000;
 const cookieName=prod?'__Host-fg':'fg';

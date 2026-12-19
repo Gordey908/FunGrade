@@ -13,10 +13,10 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  const call=async(url,body,override={})=>{const res=await fetch(base+url,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-FunGrade':'1',Cookie:cookie,...override},body:body===undefined?undefined:JSON.stringify(body)});if(res.headers.get('set-cookie'))cookie=res.headers.get('set-cookie').split(';')[0];return {status:res.status,data:await res.json()}};
  assert.equal((await fetch(base+'/')).status,200);
  const cat=await call('/api/catalog');assert.equal(cat.data.cases.length,3);
- const apple=cat.data.catalog.find(x=>x.id==='kom_apple');assert.equal(apple.value,3);
- const prices={golden_apple:1,kom_apple:3,beast_sphere:5,ares_sphere:10,chaos:7,sleeping_potion:12,netherite_set_z5:16,crusher_sword:32,crusher_mace:37,crusher_talisman:197,punisher_talisman:179,rage_talisman:12,hydra_sphere:14,airdrop:21,chunk_loader_3x3:39,damager:32,spawner_100:57,crusher_set:34,divine_touch:33,crusher_pickaxe:26};
+ assert.ok(!cat.data.catalog.some(x=>x.id==='kom_apple'));
+ const prices={golden_apple:1,beast_sphere:5,ares_sphere:10,chaos:7,sleeping_potion:12,netherite_set_z5:16,crusher_sword:32,crusher_mace:37,crusher_talisman:197,punisher_talisman:179,rage_talisman:12,hydra_sphere:14,airdrop:21,chunk_loader_3x3:39,damager:32,spawner_100:57,crusher_set:34,divine_touch:33,crusher_pickaxe:26};
  for(const [id,value] of Object.entries(prices))assert.equal(cat.data.catalog.find(x=>x.id===id)?.value,value,id);
- assert.equal(cat.data.catalog.find(x=>x.id==='golden_apple').name,'Зачарованное золотое яблоко');
+ assert.equal(cat.data.catalog.find(x=>x.id==='golden_apple').name,'Зачарованное золотое яблоко (Комовское)');
  assert.deepEqual(cat.data.welcomeOdds.map(({id,quantity,value,chance})=>({id,quantity,value,chance})),[1,2,3].map((quantity,i)=>({id:'golden_apple',quantity,value:quantity,chance:[60,30,10][i]})));
  for(const box of cat.data.cases){
   const total=box.odds.reduce((sum,x)=>sum+x.weight,0);
@@ -53,8 +53,9 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  const id=Number(db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(user.id,'kom_apple').lastInsertRowid);
  const before=db.prepare('SELECT COUNT(*) AS n FROM inventory WHERE user_id=? AND item_id=?').get(user.id,'beast_sphere').n;
  db.close();
+ const legacy=(await call('/api/inventory')).data.items.find(x=>x.id===id);assert.equal(legacy.item_id,'golden_apple');assert.equal(legacy.value,1);
  const upgrade=await call('/api/upgrade',{inventoryId:id,targetId:'beast_sphere',chance:100,roll:0,success:true});
- assert.equal(upgrade.status,200);assert.equal(upgrade.data.chance,45);
+ assert.equal(upgrade.status,200);assert.equal(upgrade.data.chance,15);
  assert.ok(Number.isInteger(upgrade.data.roll)&&upgrade.data.roll>=0&&upgrade.data.roll<100);
  assert.equal(upgrade.data.success,upgrade.data.roll<upgrade.data.chance);
  const after=(await call('/api/inventory')).data.items;
