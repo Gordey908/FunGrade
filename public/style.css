@@ -31,3 +31,6 @@ header{background:#0c1020ee}.primary{background:linear-gradient(125deg,#5269e7,#
 
 
 #authPanel{grid-template-columns:minmax(0,440px);justify-content:center;max-width:520px;margin:auto}#authPanel input{font-size:16px}#account .section-head{flex-wrap:wrap}#gameContent{min-width:0}#account .auth-grid button{min-height:44px} @media(max-width:700px){#authPanel{padding:18px}.profile{min-width:0}.profile input{font-size:16px}}
+
+
+.privacy{max-width:520px;margin:16px auto;color:var(--muted);font-size:13px;line-height:1.6;overflow-wrap:anywhere}.privacy summary{cursor:pointer}.privacy a{color:#b9cfff}.upgrade-slot,.inv-item>span{min-width:0;overflow-wrap:anywhere}.upgrade-slot select{min-width:0;max-width:100%}.upgrade-panel{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}@media(max-width:700px){.upgrade-panel{grid-template-columns:minmax(0,1fr)}}
