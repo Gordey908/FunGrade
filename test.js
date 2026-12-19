@@ -12,7 +12,7 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  const base='http://localhost:'+port; let jar=new Map();const cookies=()=>[...jar].map(([k,v])=>k+'='+v).join('; ');
  const call=async(url,body,override={})=>{const res=await fetch(base+url,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-FunGrade':'1',Cookie:cookies(),...override},body:body===undefined?undefined:JSON.stringify(body)});for(const c of res.headers.getSetCookie()){const [k,v]=c.split(';')[0].split('=');if(v)jar.set(k,v);else jar.delete(k);}return {status:res.status,data:await res.json()}};
  const html=await fetch(base+'/');assert.equal(html.status,200);assert.match(await html.text(),/id="gameContent" class="hidden"/);await call('/api/me');
- const cat=await call('/api/catalog');assert.equal(cat.data.cases.length,3);
+ const cat=await call('/api/catalog');assert.equal(cat.data.cases.length,3);assert.deepEqual(cat.data.cases.map(c=>c.price),[10,25,50]);
  assert.ok(!cat.data.catalog.some(x=>x.id==='kom_apple'));
  const prices={golden_apple:1,beast_sphere:5,ares_sphere:10,chaos:7,sleeping_potion:12,netherite_set_z5:16,crusher_sword:32,crusher_mace:37,crusher_talisman:197,punisher_talisman:179,rage_talisman:12,hydra_sphere:14,airdrop:21,chunk_loader_3x3:39,damager:32,spawner_100:57,crusher_set:34,divine_touch:33,crusher_pickaxe:26};
  for(const [id,value] of Object.entries(prices))assert.equal(cat.data.catalog.find(x=>x.id===id)?.value,value,id);
@@ -58,7 +58,7 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  const audit=(await call('/api/inventory')).data.history;assert.ok(audit.some(x=>x.action==='Админ-удаление'&&x.detail.includes(account.nick)));
  await call('/api/logout',{});await call('/api/login',account);
  assert.equal((await call('/api/inventory')).data.items.length,quantity);
- assert.equal((await call('/api/case/open',{caseId:'starter'})).data.user.coins,400);
+ assert.equal((await call('/api/case/open',{caseId:'starter'})).data.user.coins,490);
  const inv=(await call('/api/inventory')).data.items;assert.equal(inv.length,quantity+1);
  const low=inv.find(x=>x.value===1);assert.equal((await call('/api/withdraw',{inventoryIds:[low.id]})).status,400);
  const requestDb=new (require('node:sqlite').DatabaseSync)(path.join(dir,'fungrade-v2.sqlite'));const requestUser=requestDb.prepare('SELECT id FROM users WHERE nick=?').get(account.nick);
@@ -71,7 +71,7 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  await call('/api/logout',{});assert.equal((await call('/api/register',{...account,nick:'Player_3'})).status,403);
  jar.clear();assert.equal((await call('/api/register',{...account,nick:'Player_3'},{'X-Forwarded-For':'203.0.113.9'})).status,403);
  assert.equal((await call('/api/login',account)).status,200);assert.notEqual(jar.get('fg'),first);
- assert.equal((await call('/api/sell',{inventoryId:inv[0].id})).data.user.coins,400+inv[0].value);
+ assert.equal((await call('/api/sell',{inventoryId:inv[0].id})).data.user.coins,490+inv[0].value);
  assert.equal((await call('/api/inventory')).data.items.length,quantity);
  // Seed a known item so this test does not depend on case RNG.
  const {DatabaseSync}=require('node:sqlite');

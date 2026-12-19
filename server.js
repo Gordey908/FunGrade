@@ -85,7 +85,7 @@ const catalog=[
 {id:'crusher_talisman',name:'Талисман Крушителя',rarity:'Легендарный',value:197,icon:'🔱'},
 {id:'satyr_sphere',name:'Сфера Сатира',rarity:'Эпический',value:420,icon:'🟣'},
 {id:'titan_sphere',name:'Сфера Титана',rarity:'Эпический',value:480,icon:'🔮'}];
-const cases=[{id:'starter',name:'Кейс новичка',price:100,desc:'Стартовый набор предметов',boost:1},{id:'warrior',name:'Кейс воина',price:350,desc:'Больше шансов на редкие трофеи',boost:1.5},{id:'legend',name:'Легендарный кейс',price:900,desc:'Шанс на самые ценные предметы',boost:2}];
+const cases=[{id:'starter',name:'Кейс новичка',price:10,desc:'Стартовый набор предметов',boost:1},{id:'warrior',name:'Кейс воина',price:25,desc:'Больше шансов на редкие трофеи',boost:1.5},{id:'legend',name:'Легендарный кейс',price:50,desc:'Шанс на самые ценные предметы',boost:2}];
 // Legacy kom_apple inventory rows resolve to the same canonical apple.
 const itemById=id=>catalog.find(x=>x.id===(id==='kom_apple'?'golden_apple':id));
 // More expensive items get lower weights in every paid case; premium cases flatten the distribution.
