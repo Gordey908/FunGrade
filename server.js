@@ -13,11 +13,15 @@ const dir = process.env.DATA_DIR || path.join(__dirname,'data');
 fs.mkdirSync(dir,{recursive:true,mode:0o700});
 const db = new DatabaseSync(path.join(dir,'fungrade-v2.sqlite'));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,nick TEXT UNIQUE COLLATE NOCASE NOT NULL,hash TEXT NOT NULL,anarchy TEXT NOT NULL,coins INTEGER NOT NULL DEFAULT 500 CHECK(coins>=0));
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,nick TEXT UNIQUE COLLATE NOCASE NOT NULL,hash TEXT NOT NULL,anarchy TEXT NOT NULL,coins INTEGER NOT NULL DEFAULT 0 CHECK(coins>=0),welcome_used INTEGER NOT NULL DEFAULT 0 CHECK(welcome_used IN (0,1)));
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS inventory(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),item_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),nick TEXT NOT NULL,anarchy TEXT NOT NULL,items TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),action TEXT NOT NULL,detail TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);`);
+if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='welcome_used')) db.exec('ALTER TABLE users ADD COLUMN welcome_used INTEGER NOT NULL DEFAULT 0');
+const adminNick=(process.env.ADMIN_NICK||'').toLowerCase();
+const adminKey=process.env.ADMIN_KEY||'';
+const adminEnabled=!!adminNick&&adminKey.length>=32;
 const scrypt = promisify(crypto.scrypt);
 const tokenHash = t=>crypto.createHash('sha256').update(t).digest('hex');
 async function hashPassword(p,salt=crypto.randomBytes(16).toString('hex')) { return salt+':'+(await scrypt(p,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex'); }
@@ -34,7 +38,7 @@ const cases=[{id:'starter',name:'Кейс новичка',price:100,desc:'Ста
 const itemById=id=>catalog.find(x=>x.id===id);
 const weighted=box=>catalog.map(x=>({...x,weight:Math.round(x.weight*box.boost**(x.value>=850?2:x.value>=420?1:0))}));
 function pick(box){const list=weighted(box);let n=crypto.randomInt(list.reduce((s,x)=>s+x.weight,0));return list.find(x=>(n-=x.weight)<0);}
-const getUser=id=>db.prepare('SELECT id,nick,anarchy,coins FROM users WHERE id=?').get(id);
+const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used FROM users WHERE id=?').get(id);return u?{...u,admin:adminEnabled&&u.nick.toLowerCase()===adminNick}:null;};
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
 function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
@@ -76,12 +80,14 @@ const nick=text(data.nick), password=typeof data.password==='string'?data.passwo
 if(!/^[A-Za-z0-9_]{3,16}$/.test(nick)||password.length<10||password.length>128)throw fail(400,'Ник: 3–16 латинских символов, цифр или _. Пароль: 10–128 символов.');
 if(url==='/api/register'){
 if(!validAnarchy(anarchy))throw fail(400,'Укажи анархию (2–40 символов).');
-const hash=await hashPassword(password);let id;try{id=db.prepare('INSERT INTO users(nick,hash,anarchy) VALUES(?,?,?)').run(nick,hash,anarchy).lastInsertRowid;}catch(e){if(String(e.message).includes('UNIQUE'))throw fail(409,'Ник занят.');throw e;}login(res,id,tok);return send(res,201,{user:getUser(id)});}
+const hash=await hashPassword(password);let id;try{id=db.prepare('INSERT INTO users(nick,hash,anarchy,coins) VALUES(?,?,?,0)').run(nick,hash,anarchy).lastInsertRowid;}catch(e){if(String(e.message).includes('UNIQUE'))throw fail(409,'Ник занят.');throw e;}login(res,id,tok);return send(res,201,{user:getUser(id)});}
 const u=db.prepare('SELECT id,hash FROM users WHERE nick=?').get(nick);if(!(await verify(password,u?.hash||dummyHash))||!u)throw fail(401,'Неверный ник или пароль.');login(res,u.id,tok);return send(res,200,{user:getUser(u.id)});
 }
 if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('user:'+uid,40,60000);
 if(url==='/api/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(tok);cookie(res,'',0);return send(res,200,{ok:true});}
 if(url==='/api/profile'){const a=text(data.anarchy);if(!validAnarchy(a))throw fail(400,'Укажи анархию (2–40 символов).');db.prepare('UPDATE users SET anarchy=? WHERE id=?').run(a,uid);return send(res,200,{user:getUser(uid)});}
+if(url==='/api/welcome'){const item=tx(()=>{if(!db.prepare('UPDATE users SET welcome_used=1 WHERE id=? AND welcome_used=0').run(uid).changes)throw fail(400,'Бесплатный сундук уже открыт.');const x=pick(cases[0]);addItem(uid,x);log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}
+if(url==='/api/admin/grant'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';const u=getUser(uid);if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');const amount=Number(data.amount),nick=text(data.nick);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000||!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи ник и целое число от 1 до 1000000.');const target=db.prepare('SELECT id FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');tx(()=>{db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(amount,target.id);log(target.id,'Начисление владельцем','+'+amount+' FC');log(uid,'Админ-начисление',nick+': +'+amount+' FC');});return send(res,200,{ok:true,coins:getUser(target.id).coins});}
 if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(box);addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
 if(url==='/api/upgrade'){const id=Number(data.inventoryId), target=itemById(data.targetId);const result=tx(()=>{const owned=inventory(uid).find(x=>x.id===id);if(!owned||!target||target.value<=owned.value)throw fail(400,'Выбери свой предмет и более дорогую цель.');const chance=Math.max(3,Math.min(75,Math.floor(owned.value/target.value*75)));const success=crypto.randomInt(100)<chance;db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);if(success)addItem(uid,target);log(uid,'Апгрейд',owned.item_name+' → '+target.name+': '+(success?'успех':'неудача'));return {success,chance,item:success?target:null};});return send(res,200,{...result,user:getUser(uid)});}
 if(url==='/api/sell'){const id=Number(data.inventoryId);tx(()=>{const item=inventory(uid).find(x=>x.id===id);if(!item)throw fail(400,'Предмет не найден.');db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(item.value,uid);log(uid,'Продажа',item.item_name);});return send(res,200,{user:getUser(uid)});}
