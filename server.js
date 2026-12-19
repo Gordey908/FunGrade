@@ -3,6 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const {isIP}=require('node:net');
 const { promisify } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 try { process.loadEnvFile(); } catch(e) { if(e.code !== 'ENOENT') throw e; }
@@ -19,9 +20,27 @@ CREATE TABLE IF NOT EXISTS inventory(id INTEGER PRIMARY KEY AUTOINCREMENT,user_i
 CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),nick TEXT NOT NULL,anarchy TEXT NOT NULL,items TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),action TEXT NOT NULL,detail TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);`);
 if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='welcome_used')) db.exec('ALTER TABLE users ADD COLUMN welcome_used INTEGER NOT NULL DEFAULT 0');
+if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='owner')) db.exec('ALTER TABLE users ADD COLUMN owner INTEGER NOT NULL DEFAULT 0 CHECK(owner IN (0,1))');
+db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS registrations(user_id INTEGER PRIMARY KEY REFERENCES users(id),network TEXT NOT NULL,device TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS registrations_network ON registrations(network);
+CREATE INDEX IF NOT EXISTS registrations_device ON registrations(device);`);
+db.prepare('INSERT OR IGNORE INTO settings VALUES(?,?)').run('registration_secret',crypto.randomBytes(32).toString('hex'));
+const registrationSecret=db.prepare('SELECT value FROM settings WHERE key=?').get('registration_secret').value;
+const fingerprint=(type,value)=>crypto.createHmac('sha256',registrationSecret).update(type+':'+value).digest('hex');
 const adminNick=(process.env.ADMIN_NICK||'').toLowerCase();
 const adminKey=process.env.ADMIN_KEY||'';
-const adminEnabled=!!adminNick&&adminKey.length>=32;
+const adminEnabled=!!adminNick&&/^[a-z0-9_]{3,16}$/.test(adminNick)&&adminKey.length>=32;
+const normalizeIP=x=>String(x||'').replace(/^::ffff:/i,'');
+const trustedProxy=normalizeIP(process.env.TRUSTED_PROXY_IP);
+if(trustedProxy&&!isIP(trustedProxy))throw Error('TRUSTED_PROXY_IP must be one exact proxy IP');
+function clientIP(req){
+ const socketIP=normalizeIP(req.socket.remoteAddress);
+ if(!trustedProxy||socketIP!==trustedProxy)return socketIP;
+ const forwarded=normalizeIP(String(req.headers['x-forwarded-for']||'').split(',').at(-1).trim());
+ if(!isIP(forwarded))throw fail(403,'Невозможно определить сетевой адрес.');
+ return forwarded;
+}
 const scrypt = promisify(crypto.scrypt);
 const tokenHash = t=>crypto.createHash('sha256').update(t).digest('hex');
 async function hashPassword(p,salt=crypto.randomBytes(16).toString('hex')) { return salt+':'+(await scrypt(p,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex'); }
@@ -58,14 +77,23 @@ const welcomeRewards=[{quantity:1,weight:60},{quantity:2,weight:30},{quantity:3,
 function distribution(items){return {items,total:items.reduce((sum,x)=>sum+x.weight,0)};}
 function pick(items){const d=distribution(items);let n=crypto.randomInt(d.total);return d.items.find(x=>(n-=x.weight)<0);}
 function odds(items){const d=distribution(items);return d.items.map(({id,name,value,rarity,icon,weight,quantity})=>({id,name,value,rarity,icon,weight,quantity,chance:weight/d.total*100}));}
-const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used FROM users WHERE id=?').get(id);return u?{...u,admin:adminEnabled&&u.nick.toLowerCase()===adminNick}:null;};
+const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
 function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_id:item.id,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
 function tx(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
 const lifetime=7*86400000;
 const cookieName=prod?'__Host-fg':'fg';
-function cookie(res,t,age=604800){res.setHeader('Set-Cookie',`${cookieName}=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${prod?'; Secure':''}`);}
+function setCookie(res,name,t,age){const previous=res.getHeader('Set-Cookie')||[];res.setHeader('Set-Cookie',[...previous,`${name}=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${prod?'; Secure':''}`]);}
+function cookie(res,t,age=604800){setCookie(res,cookieName,t,age);}
+const deviceCookieName=prod?'__Host-fg-device':'fg-device';
+function device(req,res){
+ const value=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(deviceCookieName+'='))?.split('=')[1];
+ if(value&&/^[a-f0-9]{64}$/.test(value))return fingerprint('device',value);
+ const id=crypto.randomBytes(32).toString('hex');
+ setCookie(res,deviceCookieName,id,31536000);
+ return fingerprint('device',id);
+}
 function session(req){const value=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='))?.split('=')[1];return value&&/^[a-f0-9]{64}$/.test(value)?tokenHash(value):null;}
 function login(res,id,old){const t=crypto.randomBytes(32).toString('hex');tx(()=>{if(old)db.prepare('DELETE FROM sessions WHERE token=?').run(old);db.prepare('DELETE FROM sessions WHERE expires<=?').run(Date.now());db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(tokenHash(t),id,Date.now()+lifetime);});cookie(res,t);}
 const limits=new Map();
@@ -86,7 +114,7 @@ if(req.method==='GET'&&assets[url]){const [file,mime]=assets[url];res.writeHead(
 if(!url.startsWith('/api/'))throw fail(404,'Страница не найдена.');
 const tok=session(req), uid=tok?db.prepare('SELECT user_id FROM sessions WHERE token=? AND expires>?').get(tok,Date.now())?.user_id:null;
 if(req.method==='GET'){
-if(url==='/api/me')return send(res,200,{user:uid?getUser(uid):null});
+if(url==='/api/me'){device(req,res);return send(res,200,{user:uid?getUser(uid):null});}
 if(url==='/api/catalog')return send(res,200,{catalog,cases:cases.map(b=>({...b,odds:odds(weighted(b))})),welcomeOdds:odds(welcomeRewards)});
 if(url==='/api/inventory'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,{items:inventory(uid),history:db.prepare('SELECT action,detail,created_at FROM history WHERE user_id=? ORDER BY id DESC LIMIT 15').all(uid),requests:db.prepare('SELECT id,items,anarchy,created_at FROM requests WHERE user_id=? ORDER BY id DESC LIMIT 20').all(uid)});}
 throw fail(404,'Не найдено.');}
@@ -95,12 +123,17 @@ if(req.method!=='POST')throw fail(405,'Метод недоступен.');
 if(req.headers['x-fungrade']!=='1'||req.headers['sec-fetch-site']==='cross-site'||(req.headers.origin&&req.headers.origin!==(origin||`http://${req.headers.host}`)))throw fail(403,'Запрос отклонён.');
 const data=await body(req);
 if(url==='/api/register'||url==='/api/login'){
-limit('auth:'+req.socket.remoteAddress,12,15*60000);
+const ip=clientIP(req);limit('auth:'+ip,12,15*60000);
 const nick=text(data.nick), password=typeof data.password==='string'?data.password:'', anarchy=text(data.anarchy);
 if(!/^[A-Za-z0-9_]{3,16}$/.test(nick)||password.length<10||password.length>128)throw fail(400,'Ник: 3–16 латинских символов, цифр или _. Пароль: 10–128 символов.');
 if(url==='/api/register'){
+if(uid)throw fail(409,'Сначала выйди из текущего аккаунта.');
+if(nick.toLowerCase()===adminNick)throw fail(409,'Ник недоступен для регистрации.');
 if(!validAnarchy(anarchy))throw fail(400,'Укажи анархию (2–40 символов).');
-const hash=await hashPassword(password);let id;try{id=db.prepare('INSERT INTO users(nick,hash,anarchy,coins) VALUES(?,?,?,0)').run(nick,hash,anarchy).lastInsertRowid;}catch(e){if(String(e.message).includes('UNIQUE'))throw fail(409,'Ник занят.');throw e;}login(res,id,tok);return send(res,201,{user:getUser(id)});}
+const network=fingerprint('network',ip),browser=device(req,res);
+const checkLimit=()=>{if(db.prepare('SELECT COUNT(*) n FROM registrations WHERE network=?').get(network).n>=2||db.prepare('SELECT COUNT(*) n FROM registrations WHERE device=?').get(browser).n>=2)throw fail(403,'Лимит: не более двух новых аккаунтов с одного браузера или сетевого адреса.');};
+checkLimit();
+const hash=await hashPassword(password);let id;try{id=tx(()=>{checkLimit();const newId=db.prepare('INSERT INTO users(nick,hash,anarchy,coins) VALUES(?,?,?,0)').run(nick,hash,anarchy).lastInsertRowid;db.prepare('INSERT INTO registrations VALUES(?,?,?)').run(newId,network,browser);return newId;});}catch(e){if(String(e.message).includes('UNIQUE'))throw fail(409,'Ник занят.');throw e;}login(res,id,tok);return send(res,201,{user:getUser(id)});}
 const u=db.prepare('SELECT id,hash FROM users WHERE nick=?').get(nick);if(!(await verify(password,u?.hash||dummyHash))||!u)throw fail(401,'Неверный ник или пароль.');login(res,u.id,tok);return send(res,200,{user:getUser(u.id)});
 }
 if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('user:'+uid,40,60000);
@@ -114,5 +147,19 @@ if(url==='/api/sell'){const id=Number(data.inventoryId);tx(()=>{const item=inven
 if(url==='/api/withdraw'){const ids=Array.isArray(data.inventoryIds)?[...new Set(data.inventoryIds.map(Number))]:[];if(!ids.length||ids.length>20||ids.some(x=>!Number.isSafeInteger(x)))throw fail(400,'Выбери 1–20 предметов.');const u=getUser(uid),items=inventory(uid).filter(x=>ids.includes(x.id));if(items.length!==ids.length)throw fail(400,'Предметы недоступны.');const names=items.map(x=>x.item_name);const requestId=db.prepare('INSERT INTO requests(user_id,nick,anarchy,items) VALUES(?,?,?,?)').run(uid,u.nick,u.anarchy,JSON.stringify(names)).lastInsertRowid;return send(res,200,{ok:true,requestId,telegramUrl:'https://t.me/pashkoboss?text='+encodeURIComponent(`Демо-заявка FunGrade #${requestId}\nНик: ${u.nick}\nАнархия: ${u.anarchy}\nПредметы: ${names.join(', ')}\nБез реальной выдачи.`)});}
 throw fail(404,'Не найдено.');
 }catch(e){if(!e.status)console.error(e);if(!res.headersSent)send(res,e.status||500,{error:e.status?e.message:'Внутренняя ошибка.'});else res.end();}});
-server.listen(Number(process.env.PORT??3000),()=>console.log('FunGrade listening on '+server.address().port));
+async function start(){
+ if(adminEnabled){
+  const existing=db.prepare('SELECT owner FROM users WHERE nick=?').get(adminNick);
+  if(existing&&!existing.owner)throw Error('ADMIN_NICK already belongs to an unverified player. Choose a new owner nick.');
+  if(!existing){
+   const password=process.env.ADMIN_PASSWORD||'';
+   if(password.length<16||password.length>128||password===adminKey)throw Error('First owner setup requires a distinct ADMIN_PASSWORD (16–128 characters)');
+   const hash=await hashPassword(password);
+   db.prepare('INSERT INTO users(nick,hash,anarchy,owner) VALUES(?,?,?,1)').run(process.env.ADMIN_NICK,hash,'Не указана');
+  }
+ }
+ server.listen(Number(process.env.PORT??3000),()=>console.log('FunGrade listening on '+server.address().port));
+}
+start().catch(e=>{console.error(e.message);process.exit(1)});
+
 

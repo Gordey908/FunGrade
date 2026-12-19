@@ -4,7 +4,7 @@ async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Conte
 const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
 async function action(fn){if(busy)return;busy=true;updateChance();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance()}}
-function updateUser(u){me=u;$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);$('#welcomeBtn').disabled=!!u?.welcome_used;$('#welcomeState').textContent=u?.welcome_used?'Уже открыт.':'От 1 до 3 зачарованных золотых яблок. Один сундук на аккаунт.';if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
+function updateUser(u){me=u;$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);$('#welcomeBtn').disabled=!!u?.welcome_used;$('#welcomeState').textContent=u?.welcome_used?'Уже открыт.':'От 1 до 3 зачарованных золотых яблок. Один сундук на аккаунт.';if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
 function node(tag,text,cls){const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el}
 function fillOdds(el,entries){
  el.replaceChildren();
@@ -49,6 +49,8 @@ function animateRoll(d){
  return new Promise(resolve=>{const start=performance.now();function frame(now){const t=Math.min(1,(now-start)/2400),eased=1-(1-t)**3;drawWheel(d.chance,end*eased%100,t===1);if(t<1)requestAnimationFrame(frame);else resolve()}requestAnimationFrame(frame)});
 }
 function renderHistory(d){const el=$('#history');el.replaceChildren();if(!me){el.textContent='Войди в аккаунт.';return}if(!d.history.length&&!d.requests.length){el.textContent='История пока пуста.';return}d.history.forEach(x=>el.append(node('div',x.action+' · '+x.detail,'history-row')));d.requests.forEach(x=>el.append(node('div','Демо-заявка #'+x.id+' · '+x.anarchy+' · '+JSON.parse(x.items).join(', '),'history-row')))}
+$('#showRegister').onclick=()=>{$('#loginForm').classList.add('hidden');$('#registerForm').classList.remove('hidden');};
+$('#showLogin').onclick=()=>{$('#registerForm').classList.add('hidden');$('#loginForm').classList.remove('hidden');};
 async function refresh(){const d=await api('/api/me');updateUser(d.user);let data={items:[],history:[],requests:[]};if(me)data=await api('/api/inventory');inventory=data.items;renderInventory();renderHistory(data)}
 $('#welcomeBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала создай аккаунт.');const d=await post('/api/welcome');await refresh();toast('Выпало: '+d.item.name)});
 $('#grantForm').onsubmit=e=>{e.preventDefault();action(async()=>{const data=Object.fromEntries(new FormData(e.target));try{const result=await post('/api/admin/grant',data);$('#grantResult').textContent='Начислено '+data.amount+' FC игроку '+data.nick+'. Баланс: '+result.coins+' FC.';await refresh();toast('Начисление успешно');}finally{e.target.elements.key.value=''}})};
@@ -65,5 +67,6 @@ $('#upgradeBtn').onclick=()=>action(async()=>{
  await refresh();
 });
 $('#withdrawBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала войди в аккаунт.');const ids=[...document.querySelectorAll('.invcheck:checked')].map(x=>Number(x.value));const d=await post('/api/withdraw',{inventoryIds:ids});await refresh();const btn=node('a','Открыть Telegram: заявка #'+d.requestId,'telegram');btn.href=d.telegramUrl;btn.target='_blank';btn.rel='noopener';$('#history').prepend(btn);$('#activity').scrollIntoView();toast('Демо-заявка сохранена')});
-(async()=>{const d=await api('/api/catalog');catalog=d.catalog;cases=d.cases;renderCases();fillOdds($('#welcomeOdds .odds'),d.welcomeOdds);await refresh()})().catch(e=>toast(e.message));
+(async()=>{await refresh();const d=await api('/api/catalog');catalog=d.catalog;cases=d.cases;renderCases();fillOdds($('#welcomeOdds .odds'),d.welcomeOdds);renderUpgrade();})().catch(e=>toast(e.message));
+
 

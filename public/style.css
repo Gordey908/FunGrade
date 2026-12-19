@@ -28,3 +28,6 @@ header{background:#0c1020ee}.primary{background:linear-gradient(125deg,#5269e7,#
 .wheel-center strong{font-size:clamp(30px,7vw,56px);font-weight:950;line-height:1;color:#f8df98;text-shadow:3px 3px #584b31}.wheel-center span{font-size:12px;font-weight:800;color:#bfd6ca;letter-spacing:.4px}
 .wheel-legend{display:flex;gap:18px;font-size:12px;color:#c4d2db}.wheel-legend span{display:flex;align-items:center;gap:6px}.wheel-legend i{width:12px;height:12px;display:block;border:2px solid #0003}.success-swatch{background:#66c782}.fail-swatch{background:#c25050}.result.win{color:#aef3bc}.result.loss{color:#ffacac}
 @media(max-width:700px){.welcome-odds{max-width:none}.wheel-stage{width:min(100%,300px)}.upgrade-wheel{padding:8px 0 12px}.wheel-center span{font-size:10px}}
+
+
+#authPanel{grid-template-columns:minmax(0,440px);justify-content:center;max-width:520px;margin:auto}#authPanel input{font-size:16px}#account .section-head{flex-wrap:wrap}#gameContent{min-width:0}#account .auth-grid button{min-height:44px} @media(max-width:700px){#authPanel{padding:18px}.profile{min-width:0}.profile input{font-size:16px}}
