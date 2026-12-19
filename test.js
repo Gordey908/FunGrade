@@ -62,9 +62,15 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  const before=db.prepare('SELECT COUNT(*) AS n FROM inventory WHERE user_id=? AND item_id=?').get(user.id,'beast_sphere').n;
  db.close();
  const legacy=(await call('/api/inventory')).data.items.find(x=>x.id===id);assert.equal(legacy.item_id,'golden_apple');assert.equal(legacy.value,1);
- const upgrade=await call('/api/upgrade',{inventoryId:id,targetId:'beast_sphere',chance:100,roll:0,success:true});
- assert.equal(upgrade.status,200);assert.equal(upgrade.data.chance,15);
- assert.ok(Number.isInteger(upgrade.data.roll)&&upgrade.data.roll>=0&&upgrade.data.roll<100);
+ const preview=(await call('/api/inventory')).data.upgrade;
+ const displayed=preview.chances.golden_apple.beast_sphere;
+ assert.ok([6,7,8,9,10,11,12,13,14,15].some(p=>displayed===15*(100-p)/100));
+ assert.deepEqual((await call('/api/inventory')).data.upgrade,preview);
+ assert.equal((await call('/api/upgrade',{inventoryId:id,targetId:'beast_sphere',quote:'wrong'})).status,409);
+ const upgrade=await call('/api/upgrade',{inventoryId:id,targetId:'beast_sphere',quote:preview.token,chance:100,roll:0,success:true});
+ assert.equal(upgrade.status,200);assert.equal(upgrade.data.chance,displayed);
+ assert.ok(upgrade.data.roll>=0&&upgrade.data.roll<100);
+ assert.notEqual((await call('/api/inventory')).data.upgrade.token,preview.token);
  assert.equal(upgrade.data.success,upgrade.data.roll<upgrade.data.chance);
  const after=(await call('/api/inventory')).data.items;
  assert.ok(!after.some(x=>x.id===id));

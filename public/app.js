@@ -1,5 +1,5 @@
 const $=s=>document.querySelector(s);
-let me=null,inventory=[],catalog=[],cases=[],busy=false;
+let me=null,inventory=[],catalog=[],cases=[],busy=false,upgrade=null;
 async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Content-Type':'application/json','X-FunGrade':'1'}});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
@@ -33,7 +33,7 @@ function drawWheel(chance,position=0,finished=false){
 }
 function selectedChance(){
  const source=inventory.find(x=>x.id===Number($('#sourceItem').value)),target=catalog.find(x=>x.id===$('#targetItem').value);
- return source&&target?Math.max(3,Math.min(75,Math.floor(source.value/target.value*75))):null;
+ return source&&target?(upgrade?.chances?.[source.item_id]?.[target.id]??null):null;
 }
 function updateChance(){
  const chance=selectedChance();$('#upgradeBtn').disabled=busy||chance===null;$('#sourceItem').disabled=busy;$('#targetItem').disabled=busy;
@@ -44,14 +44,14 @@ function resetWheel(){lastRoll=null;$('#upgradeResult').textContent='';$('#upgra
 $('#sourceItem').onchange=()=>{resetWheel();renderTargets()};$('#targetItem').onchange=()=>{resetWheel();updateChance()};
 function animateRoll(d){
  lastRoll=d;$('#wheelPercent').textContent=d.chance+'%';$('#wheelCaption').textContent='Апгрейд…';$('#upgradeResult').textContent='Результат определяется сервером…';
- const end=500+d.roll+0.5;
- if(window.matchMedia('(prefers-reduced-motion: reduce)').matches){drawWheel(d.chance,d.roll+0.5,true);return Promise.resolve()}
+ const end=500+d.roll+0.005;
+ if(window.matchMedia('(prefers-reduced-motion: reduce)').matches){drawWheel(d.chance,d.roll+0.005,true);return Promise.resolve()}
  return new Promise(resolve=>{const start=performance.now();function frame(now){const t=Math.min(1,(now-start)/2400),eased=1-(1-t)**3;drawWheel(d.chance,end*eased%100,t===1);if(t<1)requestAnimationFrame(frame);else resolve()}requestAnimationFrame(frame)});
 }
 function renderHistory(d){const el=$('#history');el.replaceChildren();if(!me){el.textContent='Войди в аккаунт.';return}if(!d.history.length&&!d.requests.length){el.textContent='История пока пуста.';return}d.history.forEach(x=>el.append(node('div',x.action+' · '+x.detail,'history-row')));d.requests.forEach(x=>el.append(node('div','Демо-заявка #'+x.id+' · '+x.anarchy+' · '+JSON.parse(x.items).join(', '),'history-row')))}
 $('#showRegister').onclick=()=>{$('#loginForm').classList.add('hidden');$('#registerForm').classList.remove('hidden');};
 $('#showLogin').onclick=()=>{$('#registerForm').classList.add('hidden');$('#loginForm').classList.remove('hidden');};
-async function refresh(){const d=await api('/api/me');updateUser(d.user);let data={items:[],history:[],requests:[]};if(me)data=await api('/api/inventory');inventory=data.items;renderInventory();renderHistory(data)}
+async function refresh(){const d=await api('/api/me');updateUser(d.user);let data={items:[],history:[],requests:[]};if(me)data=await api('/api/inventory');inventory=data.items;upgrade=data.upgrade??null;renderInventory();renderHistory(data)}
 $('#welcomeBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала создай аккаунт.');const d=await post('/api/welcome');await refresh();toast('Выпало: '+d.item.name)});
 $('#grantForm').onsubmit=e=>{e.preventDefault();action(async()=>{const data=Object.fromEntries(new FormData(e.target));try{const result=await post('/api/admin/grant',data);$('#grantResult').textContent='Начислено '+data.amount+' FC игроку '+data.nick+'. Баланс: '+result.coins+' FC.';await refresh();toast('Начисление успешно');}finally{e.target.elements.key.value=''}})};
 $('#registerForm').onsubmit=e=>{e.preventDefault();action(async()=>{await post('/api/register',Object.fromEntries(new FormData(e.target)));e.target.reset();await refresh();toast('Аккаунт создан! Тебя ждёт бесплатный сундук.')})};
@@ -59,7 +59,7 @@ $('#loginForm').onsubmit=e=>{e.preventDefault();action(async()=>{await post('/ap
 $('#logout').onclick=()=>action(async()=>{await post('/api/logout');await refresh();resetWheel();toast('Вы вышли')});
 $('#anarchyForm').onsubmit=e=>{e.preventDefault();action(async()=>{await post('/api/profile',Object.fromEntries(new FormData(e.target)));await refresh();toast('Анархия сохранена')})};
 $('#upgradeBtn').onclick=()=>action(async()=>{
- resetWheel();updateChance();const d=await post('/api/upgrade',{inventoryId:$('#sourceItem').value,targetId:$('#targetItem').value});
+ resetWheel();updateChance();const d=await post('/api/upgrade',{inventoryId:$('#sourceItem').value,targetId:$('#targetItem').value,quote:upgrade?.token});
  await animateRoll(d);
  $('#wheelCaption').textContent=d.success?'УСПЕХ':'НЕУДАЧА';
  $('#upgradeResult').className='result '+(d.success?'win':'loss');

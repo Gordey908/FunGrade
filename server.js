@@ -24,7 +24,8 @@ if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='owner')) db.e
 db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS registrations(user_id INTEGER PRIMARY KEY REFERENCES users(id),network TEXT NOT NULL,device TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS registrations_network ON registrations(network);
-CREATE INDEX IF NOT EXISTS registrations_device ON registrations(device);`);
+CREATE INDEX IF NOT EXISTS registrations_device ON registrations(device);
+CREATE TABLE IF NOT EXISTS upgrade_quotes(user_id INTEGER PRIMARY KEY REFERENCES users(id),token TEXT NOT NULL,penalty INTEGER NOT NULL CHECK(penalty BETWEEN 6 AND 15));`);
 db.prepare('INSERT OR IGNORE INTO settings VALUES(?,?)').run('registration_secret',crypto.randomBytes(32).toString('hex'));
 const registrationSecret=db.prepare('SELECT value FROM settings WHERE key=?').get('registration_secret').value;
 const fingerprint=(type,value)=>crypto.createHmac('sha256',registrationSecret).update(type+':'+value).digest('hex');
@@ -88,6 +89,20 @@ const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
 function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_id:item.id,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
+function upgradeQuote(uid){
+ let q=db.prepare('SELECT token,penalty FROM upgrade_quotes WHERE user_id=?').get(uid);
+ if(!q){q={token:crypto.randomBytes(16).toString('hex'),penalty:crypto.randomInt(6,16)};db.prepare('INSERT INTO upgrade_quotes VALUES(?,?,?)').run(uid,q.token,q.penalty);}
+ return q;
+}
+function upgradeBasis(source,target,penalty){return Math.max(3,Math.min(75,Math.floor(source.value/target.value*75)))*(100-penalty);}
+function upgradePreview(uid,items){
+ const q=upgradeQuote(uid),chances={};
+ for(const id of new Set(items.map(x=>x.item_id))){
+  const source=itemById(id);chances[id]={};
+  for(const target of catalog)if(target.value>source.value)chances[id][target.id]=upgradeBasis(source,target,q.penalty)/100;
+ }
+ return {token:q.token,chances};
+}
 function tx(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
 const lifetime=7*86400000;
 const cookieName=prod?'__Host-fg':'fg';
@@ -123,7 +138,7 @@ const tok=session(req), uid=tok?db.prepare('SELECT user_id FROM sessions WHERE t
 if(req.method==='GET'){
 if(url==='/api/me'){device(req,res);return send(res,200,{user:uid?getUser(uid):null});}
 if(url==='/api/catalog')return send(res,200,{catalog,cases:cases.map(b=>({...b,odds:odds(weighted(b))})),welcomeOdds:odds(welcomeRewards)});
-if(url==='/api/inventory'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,{items:inventory(uid),history:db.prepare('SELECT action,detail,created_at FROM history WHERE user_id=? ORDER BY id DESC LIMIT 15').all(uid),requests:db.prepare('SELECT id,items,anarchy,created_at FROM requests WHERE user_id=? ORDER BY id DESC LIMIT 20').all(uid)});}
+if(url==='/api/inventory'){if(!uid)throw fail(401,'Сначала войди.');const items=inventory(uid);return send(res,200,{items,upgrade:upgradePreview(uid,items),history:db.prepare('SELECT action,detail,created_at FROM history WHERE user_id=? ORDER BY id DESC LIMIT 15').all(uid),requests:db.prepare('SELECT id,items,anarchy,created_at FROM requests WHERE user_id=? ORDER BY id DESC LIMIT 20').all(uid)});}
 throw fail(404,'Не найдено.');}
 if(req.method!=='POST')throw fail(405,'Метод недоступен.');
 // Non-simple request header blocks cross-origin forms; no CORS is enabled.
@@ -149,7 +164,7 @@ if(url==='/api/profile'){const a=text(data.anarchy);if(!validAnarchy(a))throw fa
 if(url==='/api/welcome'){const item=tx(()=>{if(!db.prepare('UPDATE users SET welcome_used=1 WHERE id=? AND welcome_used=0').run(uid).changes)throw fail(400,'Бесплатный сундук уже открыт.');const x=pick(welcomeRewards);for(let i=0;i<x.quantity;i++)addItem(uid,itemById('golden_apple'));log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}
 if(url==='/api/admin/grant'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';const u=getUser(uid);if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');const amount=Number(data.amount),nick=text(data.nick);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000||!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи ник и целое число от 1 до 1000000.');const target=db.prepare('SELECT id FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');tx(()=>{db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(amount,target.id);log(target.id,'Начисление владельцем','+'+amount+' FC');log(uid,'Админ-начисление',nick+': +'+amount+' FC');});return send(res,200,{ok:true,coins:getUser(target.id).coins});}
 if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(weighted(box));addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
-if(url==='/api/upgrade'){const id=Number(data.inventoryId), target=itemById(data.targetId);const result=tx(()=>{const owned=inventory(uid).find(x=>x.id===id);if(!owned||!target||target.value<=owned.value)throw fail(400,'Выбери свой предмет и более дорогую цель.');const chance=Math.max(3,Math.min(75,Math.floor(owned.value/target.value*75)));const roll=crypto.randomInt(100);const success=roll<chance;db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);if(success)addItem(uid,target);log(uid,'Апгрейд',owned.item_name+' → '+target.name+': '+(success?'успех':'неудача'));return {success,chance,roll,item:success?target:null};});return send(res,200,{...result,user:getUser(uid)});}
+if(url==='/api/upgrade'){const id=Number(data.inventoryId), target=itemById(data.targetId);const result=tx(()=>{const owned=inventory(uid).find(x=>x.id===id);if(!owned||!target||target.value<=owned.value)throw fail(400,'Выбери свой предмет и более дорогую цель.');const q=upgradeQuote(uid);if(data.quote!==q.token)throw fail(409,'Шанс обновился. Обнови страницу перед попыткой.');const basis=upgradeBasis(owned,target,q.penalty),chance=basis/100,roll=crypto.randomInt(10000)/100;const success=roll<chance;db.prepare('DELETE FROM upgrade_quotes WHERE user_id=?').run(uid);db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);if(success)addItem(uid,target);log(uid,'Апгрейд',owned.item_name+' → '+target.name+': '+(success?'успех':'неудача'));return {success,chance,roll,item:success?target:null};});return send(res,200,{...result,user:getUser(uid)});}
 if(url==='/api/sell'){const id=Number(data.inventoryId);tx(()=>{const item=inventory(uid).find(x=>x.id===id);if(!item)throw fail(400,'Предмет не найден.');db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(item.value,uid);log(uid,'Продажа',item.item_name);});return send(res,200,{user:getUser(uid)});}
 if(url==='/api/withdraw'){const ids=Array.isArray(data.inventoryIds)?[...new Set(data.inventoryIds.map(Number))]:[];if(!ids.length||ids.length>20||ids.some(x=>!Number.isSafeInteger(x)))throw fail(400,'Выбери 1–20 предметов.');const u=getUser(uid),items=inventory(uid).filter(x=>ids.includes(x.id));if(items.length!==ids.length)throw fail(400,'Предметы недоступны.');const names=items.map(x=>x.item_name);const requestId=db.prepare('INSERT INTO requests(user_id,nick,anarchy,items) VALUES(?,?,?,?)').run(uid,u.nick,u.anarchy,JSON.stringify(names)).lastInsertRowid;return send(res,200,{ok:true,requestId,telegramUrl:'https://t.me/pashkoboss?text='+encodeURIComponent(`Демо-заявка FunGrade #${requestId}\nНик: ${u.nick}\nАнархия: ${u.anarchy}\nПредметы: ${names.join(', ')}\nБез реальной выдачи.`)});}
 throw fail(404,'Не найдено.');
