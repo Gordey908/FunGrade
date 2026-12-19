@@ -15,3 +15,16 @@ header{background:#0c1020ee}.primary{background:linear-gradient(125deg,#5269e7,#
 
 .welcome{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:16px;border-color:#7963c8}.welcome h3{margin:0}.welcome p{margin:6px 0 0}.admin-form{display:grid;gap:12px}.admin-form label{display:grid;gap:6px}.admin-form p{margin:0;color:#c1cdfc}
 @media(max-width:700px){.welcome{align-items:stretch;flex-direction:column}}
+
+
+/* Original block-forge upgrader and transparent drop table */
+.welcome-odds{flex:1;min-width:0;max-width:340px;font-size:12px}
+.welcome-odds summary,.case-card summary{cursor:pointer;color:#b9cfff;font-weight:750;padding:8px 0}
+.odd{align-items:center;padding:8px 0;border-bottom:1px solid #35425e80}
+.odd-item{display:grid;grid-template-columns:25px minmax(0,1fr);align-items:center;column-gap:6px;row-gap:2px;min-width:0}
+.odd-icon{grid-row:span 2;font-size:18px}.odd-item small{grid-column:2;color:var(--muted);font-size:11px}.odd b{flex-shrink:0;font-variant-numeric:tabular-nums;color:#dcf7e8}.odds-note{color:var(--muted);line-height:1.5}
+.upgrade-wheel{grid-column:1/-1;display:grid;justify-items:center;gap:12px;padding:14px 0 4px;background:repeating-linear-gradient(0deg,#101b2526 0 1px,transparent 1px 24px),repeating-linear-gradient(90deg,#101b2526 0 1px,transparent 1px 24px),#17212a;border:1px solid #435663;box-shadow:inset 0 -5px #111923;border-radius:8px}
+.wheel-stage{width:min(100%,360px);aspect-ratio:1;position:relative}.wheel-stage canvas{width:100%;height:100%;display:block}.wheel-center{position:absolute;inset:25%;display:grid;place-content:center;text-align:center;pointer-events:none;gap:6px;background:#192a2b;border:4px solid #4a665c;box-shadow:inset 0 -7px #122021,0 0 24px #0005;clip-path:polygon(0 12%,12% 12%,12% 0,88% 0,88% 12%,100% 12%,100% 88%,88% 88%,88% 100%,12% 100%,12% 88%,0 88%)}
+.wheel-center strong{font-size:clamp(30px,7vw,56px);font-weight:950;line-height:1;color:#f8df98;text-shadow:3px 3px #584b31}.wheel-center span{font-size:12px;font-weight:800;color:#bfd6ca;letter-spacing:.4px}
+.wheel-legend{display:flex;gap:18px;font-size:12px;color:#c4d2db}.wheel-legend span{display:flex;align-items:center;gap:6px}.wheel-legend i{width:12px;height:12px;display:block;border:2px solid #0003}.success-swatch{background:#66c782}.fail-swatch{background:#c25050}.result.win{color:#aef3bc}.result.loss{color:#ffacac}
+@media(max-width:700px){.welcome-odds{max-width:none}.wheel-stage{width:min(100%,300px)}.upgrade-wheel{padding:8px 0 12px}.wheel-center span{font-size:10px}}

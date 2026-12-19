@@ -3,23 +3,67 @@ let me=null,inventory=[],catalog=[],cases=[],busy=false;
 async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Content-Type':'application/json','X-FunGrade':'1'}});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
-async function action(fn){if(busy)return;busy=true;try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance()}}
+async function action(fn){if(busy)return;busy=true;updateChance();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance()}}
 function updateUser(u){me=u;$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);$('#welcomeBtn').disabled=!!u?.welcome_used;$('#welcomeState').textContent=u?.welcome_used?'Уже открыт.':'Один на аккаунт, без оплаты.';if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
 function node(tag,text,cls){const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el}
-function renderCases(){const grid=$('#caseGrid');grid.replaceChildren();cases.forEach((c,i)=>{const card=node('article',null,'case-card');card.append(node('div',['📦','🗝️','👑'][i],'case-icon'),node('h3',c.name),node('p',c.desc),node('div','💎 '+c.price+' FunCoin','price'));const details=node('details');details.append(node('summary','Предметы и шансы'));const odds=node('div',null,'odds');c.odds.forEach(x=>{const row=node('div',null,'odd');row.append(node('span',x.name),node('b',x.chance.toFixed(2)+'%'));odds.append(row)});details.append(odds);card.append(details);const button=node('button','Открыть кейс','btn primary');button.onclick=()=>action(async()=>{if(!me)throw Error('Сначала войди в аккаунт.');const d=await post('/api/case/open',{caseId:c.id});toast('Выпало: '+d.item.name+' · '+d.item.rarity);await refresh()});card.append(button);grid.append(card)})}
+function fillOdds(el,entries){
+ el.replaceChildren();
+ entries.forEach(x=>{const row=node('div',null,'odd');const item=node('div',null,'odd-item');item.append(node('span',x.icon,'odd-icon'),node('span',x.name),node('small',x.value+' FC · '+x.rarity));row.append(item,node('b',x.chance.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+'%'));el.append(row)});
+ el.append(node('small','Шансы округлены; выпадение определяется сервером.','odds-note'));
+}
+function renderCases(){const grid=$('#caseGrid');grid.replaceChildren();cases.forEach((c,i)=>{const card=node('article',null,'case-card');card.append(node('div',['📦','🗝️','👑'][i],'case-icon'),node('h3',c.name),node('p',c.desc),node('div','💎 '+c.price+' FunCoin','price'));const details=node('details');details.append(node('summary','Показать шансы'));const odds=node('div',null,'odds');fillOdds(odds,c.odds);details.append(odds);card.append(details);const button=node('button','Открыть кейс','btn primary');button.onclick=()=>action(async()=>{if(!me)throw Error('Сначала войди в аккаунт.');const d=await post('/api/case/open',{caseId:c.id});toast('Выпало: '+d.item.name+' · '+d.item.rarity);await refresh()});card.append(button);grid.append(card)})}
 function renderInventory(){const list=$('#inventoryList');list.replaceChildren();if(!me||!inventory.length)list.textContent=me?'Инвентарь пуст. Открой первый кейс!':'Войди в аккаунт, чтобы увидеть инвентарь.';else inventory.forEach(x=>{const row=node('div',null,'inv-item');const check=node('input');check.type='checkbox';check.value=x.id;check.className='invcheck';check.setAttribute('aria-label','Выбрать '+x.item_name);const label=node('span');label.append(node('b',x.item_name),node('div',x.rarity,'rarity'));const sell=node('button','Продать','btn ghost sell');sell.onclick=()=>action(async()=>{if(!confirm('Обменять '+x.item_name+' на '+x.value+' FunCoin?'))return;await post('/api/sell',{inventoryId:x.id});await refresh();toast('FunCoin начислены')});row.append(check,node('span',x.icon,'item-icon'),label,node('span',x.value+' FC','meta'),sell);list.append(row)});renderUpgrade()}
 function renderUpgrade(){const s=$('#sourceItem');s.replaceChildren();inventory.forEach(x=>s.append(new Option(x.item_name+' · '+x.value+' FC',x.id)));if(!inventory.length)s.append(new Option('Сначала получи предмет',''));renderTargets()}
 function renderTargets(){const t=$('#targetItem'),source=inventory.find(x=>x.id===Number($('#sourceItem').value));t.replaceChildren();catalog.filter(x=>source&&x.value>source.value).forEach(x=>t.append(new Option(x.name+' · '+x.value+' FC',x.id)));if(!t.options.length)t.append(new Option('Нет доступной цели',''));updateChance()}
-function updateChance(){const source=inventory.find(x=>x.id===Number($('#sourceItem').value)),target=catalog.find(x=>x.id===$('#targetItem').value);$('#upgradeBtn').disabled=busy||!source||!target;$('#chance').textContent=source&&target?'Шанс '+Math.max(3,Math.min(75,Math.floor(source.value/target.value*75)))+'% · при неудаче предмет исчезнет':'Выбери предмет и цель'}
-$('#sourceItem').onchange=renderTargets;$('#targetItem').onchange=updateChance;
+let lastRoll=null;
+const canvas=$('#upgradeWheel'),ctx=canvas.getContext('2d');
+const angle=n=>n/100*Math.PI*2-Math.PI/2;
+function drawWheel(chance,position=0,finished=false){
+ if(!ctx)return;
+ const c=300,r=220;
+ ctx.clearRect(0,0,600,600);
+ ctx.fillStyle='#111a25';ctx.beginPath();ctx.arc(c,c,266,0,Math.PI*2);ctx.fill();
+ ctx.lineWidth=8;ctx.strokeStyle='#405361';ctx.stroke();
+ const segment=(from,to,color)=>{if(to<=from)return;ctx.beginPath();ctx.arc(c,c,r,angle(from),angle(to));ctx.strokeStyle=color;ctx.lineWidth=54;ctx.stroke()};
+ segment(0,100,chance===null?'#394653':'#c25050');if(chance!==null)segment(0,chance,'#66c782');
+ for(let i=0;i<100;i+=5){const a=angle(i);ctx.beginPath();ctx.moveTo(c+Math.cos(a)*247,c+Math.sin(a)*247);ctx.lineTo(c+Math.cos(a)*(i%25===0?194:235),c+Math.sin(a)*(i%25===0?194:235));ctx.lineWidth=i%25===0?4:2;ctx.strokeStyle='#122026';ctx.stroke()}
+ ctx.save();ctx.translate(c,c);ctx.rotate(angle(position)+Math.PI/2);
+ ctx.fillStyle=finished?(position<chance?'#bdffd3':'#ffc2bd'):'#f7df91';ctx.strokeStyle='#5c421f';ctx.lineWidth=5;
+ ctx.beginPath();ctx.moveTo(0,-257);ctx.lineTo(19,-218);ctx.lineTo(8,-218);ctx.lineTo(8,-181);ctx.lineTo(-8,-181);ctx.lineTo(-8,-218);ctx.lineTo(-19,-218);ctx.closePath();ctx.fill();ctx.stroke();ctx.restore();
+}
+function selectedChance(){
+ const source=inventory.find(x=>x.id===Number($('#sourceItem').value)),target=catalog.find(x=>x.id===$('#targetItem').value);
+ return source&&target?Math.max(3,Math.min(75,Math.floor(source.value/target.value*75))):null;
+}
+function updateChance(){
+ const chance=selectedChance();$('#upgradeBtn').disabled=busy||chance===null;$('#sourceItem').disabled=busy;$('#targetItem').disabled=busy;
+ $('#chance').textContent=chance===null?'Выбери предмет и цель':'Следующая попытка: '+chance+'% · при неудаче предмет исчезнет';
+ if(!lastRoll){$('#wheelPercent').textContent=chance===null?'—':chance+'%';$('#wheelCaption').textContent='Шанс успеха';drawWheel(chance)}
+}
+function resetWheel(){lastRoll=null;$('#upgradeResult').textContent='';$('#upgradeResult').className='result';}
+$('#sourceItem').onchange=()=>{resetWheel();renderTargets()};$('#targetItem').onchange=()=>{resetWheel();updateChance()};
+function animateRoll(d){
+ lastRoll=d;$('#wheelPercent').textContent=d.chance+'%';$('#wheelCaption').textContent='Апгрейд…';$('#upgradeResult').textContent='Результат определяется сервером…';
+ const end=500+d.roll+0.5;
+ if(window.matchMedia('(prefers-reduced-motion: reduce)').matches){drawWheel(d.chance,d.roll+0.5,true);return Promise.resolve()}
+ return new Promise(resolve=>{const start=performance.now();function frame(now){const t=Math.min(1,(now-start)/2400),eased=1-(1-t)**3;drawWheel(d.chance,end*eased%100,t===1);if(t<1)requestAnimationFrame(frame);else resolve()}requestAnimationFrame(frame)});
+}
 function renderHistory(d){const el=$('#history');el.replaceChildren();if(!me){el.textContent='Войди в аккаунт.';return}if(!d.history.length&&!d.requests.length){el.textContent='История пока пуста.';return}d.history.forEach(x=>el.append(node('div',x.action+' · '+x.detail,'history-row')));d.requests.forEach(x=>el.append(node('div','Демо-заявка #'+x.id+' · '+x.anarchy+' · '+JSON.parse(x.items).join(', '),'history-row')))}
 async function refresh(){const d=await api('/api/me');updateUser(d.user);let data={items:[],history:[],requests:[]};if(me)data=await api('/api/inventory');inventory=data.items;renderInventory();renderHistory(data)}
 $('#welcomeBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала создай аккаунт.');const d=await post('/api/welcome');await refresh();toast('Выпало: '+d.item.name)});
 $('#grantForm').onsubmit=e=>{e.preventDefault();action(async()=>{const data=Object.fromEntries(new FormData(e.target));try{const result=await post('/api/admin/grant',data);$('#grantResult').textContent='Начислено '+data.amount+' FC игроку '+data.nick+'. Баланс: '+result.coins+' FC.';await refresh();toast('Начисление успешно');}finally{e.target.elements.key.value=''}})};
 $('#registerForm').onsubmit=e=>{e.preventDefault();action(async()=>{await post('/api/register',Object.fromEntries(new FormData(e.target)));e.target.reset();await refresh();toast('Аккаунт создан! Тебя ждёт бесплатный сундук.')})};
 $('#loginForm').onsubmit=e=>{e.preventDefault();action(async()=>{await post('/api/login',Object.fromEntries(new FormData(e.target)));e.target.reset();await refresh();toast('С возвращением!')})};
-$('#logout').onclick=()=>action(async()=>{await post('/api/logout');await refresh();$('#upgradeResult').textContent='';toast('Вы вышли')});
+$('#logout').onclick=()=>action(async()=>{await post('/api/logout');await refresh();resetWheel();toast('Вы вышли')});
 $('#anarchyForm').onsubmit=e=>{e.preventDefault();action(async()=>{await post('/api/profile',Object.fromEntries(new FormData(e.target)));await refresh();toast('Анархия сохранена')})};
-$('#upgradeBtn').onclick=()=>action(async()=>{const d=await post('/api/upgrade',{inventoryId:$('#sourceItem').value,targetId:$('#targetItem').value});$('#upgradeResult').textContent=d.success?'Успех! '+d.item.name+' · шанс '+d.chance+'%':'Неудача. Предмет потерян · шанс '+d.chance+'%';await refresh()});
+$('#upgradeBtn').onclick=()=>action(async()=>{
+ resetWheel();updateChance();const d=await post('/api/upgrade',{inventoryId:$('#sourceItem').value,targetId:$('#targetItem').value});
+ await animateRoll(d);
+ $('#wheelCaption').textContent=d.success?'УСПЕХ':'НЕУДАЧА';
+ $('#upgradeResult').className='result '+(d.success?'win':'loss');
+ $('#upgradeResult').textContent=d.success?'Успех! '+d.item.name+' · шанс '+d.chance+'%':'Неудача. Предмет потерян · шанс '+d.chance+'%';
+ await refresh();
+});
 $('#withdrawBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала войди в аккаунт.');const ids=[...document.querySelectorAll('.invcheck:checked')].map(x=>Number(x.value));const d=await post('/api/withdraw',{inventoryIds:ids});await refresh();const btn=node('a','Открыть Telegram: заявка #'+d.requestId,'telegram');btn.href=d.telegramUrl;btn.target='_blank';btn.rel='noopener';$('#history').prepend(btn);$('#activity').scrollIntoView();toast('Демо-заявка сохранена')});
-(async()=>{const d=await api('/api/catalog');catalog=d.catalog;cases=d.cases;renderCases();await refresh()})().catch(e=>toast(e.message));
+(async()=>{const d=await api('/api/catalog');catalog=d.catalog;cases=d.cases;renderCases();fillOdds($('#welcomeOdds .odds'),d.welcomeOdds);await refresh()})().catch(e=>toast(e.message));
+
