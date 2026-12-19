@@ -1,0 +1,91 @@
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { promisify } = require('node:util');
+const { DatabaseSync } = require('node:sqlite');
+try { process.loadEnvFile(); } catch(e) { if(e.code !== 'ENOENT') throw e; }
+const prod = process.env.NODE_ENV === 'production';
+const origin = process.env.APP_ORIGIN;
+if(prod && (!origin || !/^https:\/\/[^/]+$/.test(origin))) throw Error('APP_ORIGIN must be an HTTPS origin in production');
+const dir = process.env.DATA_DIR || path.join(__dirname,'data');
+fs.mkdirSync(dir,{recursive:true,mode:0o700});
+const db = new DatabaseSync(path.join(dir,'fungrade-v2.sqlite'));
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,nick TEXT UNIQUE COLLATE NOCASE NOT NULL,hash TEXT NOT NULL,anarchy TEXT NOT NULL,coins INTEGER NOT NULL DEFAULT 500 CHECK(coins>=0));
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS inventory(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),item_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),nick TEXT NOT NULL,anarchy TEXT NOT NULL,items TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),action TEXT NOT NULL,detail TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);`);
+const scrypt = promisify(crypto.scrypt);
+const tokenHash = t=>crypto.createHash('sha256').update(t).digest('hex');
+async function hashPassword(p,salt=crypto.randomBytes(16).toString('hex')) { return salt+':'+(await scrypt(p,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex'); }
+async function verify(p,h) {const calculated=await hashPassword(p,h.split(':')[0]);return crypto.timingSafeEqual(Buffer.from(calculated),Buffer.from(h));}
+const catalog=[
+{id:'crusher_set',name:'Сет Крушителя',rarity:'Мифический',value:1800,weight:2,icon:'🛡️'},
+{id:'crusher_talisman',name:'Талисман Крушителя',rarity:'Легендарный',value:950,weight:5,icon:'🔱'},
+{id:'punisher_talisman',name:'Талисман Карателя',rarity:'Легендарный',value:850,weight:6,icon:'⚔️'},
+{id:'titan_sphere',name:'Сфера Титана',rarity:'Эпический',value:480,weight:12,icon:'🔮'},
+{id:'satyr_sphere',name:'Сфера Сатира',rarity:'Эпический',value:420,weight:14,icon:'🟣'},
+{id:'beast_sphere',name:'Сфера Бестии',rarity:'Редкий',value:220,weight:25,icon:'🟢'},
+{id:'golden_apple',name:'Золотое яблоко',rarity:'Обычный',value:60,weight:36,icon:'🍏'}];
+const cases=[{id:'starter',name:'Кейс новичка',price:100,desc:'Стартовый набор предметов',boost:1},{id:'warrior',name:'Кейс воина',price:350,desc:'Больше шансов на редкие трофеи',boost:1.5},{id:'legend',name:'Легендарный кейс',price:900,desc:'Шанс на самые ценные предметы',boost:2}];
+const itemById=id=>catalog.find(x=>x.id===id);
+const weighted=box=>catalog.map(x=>({...x,weight:Math.round(x.weight*box.boost**(x.value>=850?2:x.value>=420?1:0))}));
+function pick(box){const list=weighted(box);let n=crypto.randomInt(list.reduce((s,x)=>s+x.weight,0));return list.find(x=>(n-=x.weight)<0);}
+const getUser=id=>db.prepare('SELECT id,nick,anarchy,coins FROM users WHERE id=?').get(id);
+const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
+const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
+function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
+function tx(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
+const lifetime=7*86400000;
+const cookieName=prod?'__Host-fg':'fg';
+function cookie(res,t,age=604800){res.setHeader('Set-Cookie',`${cookieName}=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${prod?'; Secure':''}`);}
+function session(req){const value=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='))?.split('=')[1];return value&&/^[a-f0-9]{64}$/.test(value)?tokenHash(value):null;}
+function login(res,id,old){const t=crypto.randomBytes(32).toString('hex');tx(()=>{if(old)db.prepare('DELETE FROM sessions WHERE token=?').run(old);db.prepare('DELETE FROM sessions WHERE expires<=?').run(Date.now());db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(tokenHash(t),id,Date.now()+lifetime);});cookie(res,t);}
+const limits=new Map();
+function limit(key,max,window){const now=Date.now();let entry=limits.get(key);if(!entry||entry.until<now)limits.set(key,entry={n:0,until:now+window});if(++entry.n>max)throw fail(429,'Слишком много запросов. Попробуй позже.');}
+setInterval(()=>{for(const [k,v] of limits)if(v.until<Date.now())limits.delete(k)},60000).unref();
+function fail(status,message){return Object.assign(Error(message),{status});}
+function send(res,status,data){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));}
+async function body(req){if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))throw fail(415,'Нужен JSON.');let data='';for await(const chunk of req){data+=chunk;if(Buffer.byteLength(data)>16000)throw fail(413,'Запрос слишком большой.');}try{const o=JSON.parse(data);if(!o||typeof o!=='object'||Array.isArray(o))throw Error();return o;}catch{throw fail(400,'Некорректный запрос.');}}
+function text(x){return typeof x==='string'?x.trim():'';}
+function validAnarchy(x){return x.length>=2&&x.length<=40&&!/[\x00-\x1f]/.test(x);}
+const dummyHash='00000000000000000000000000000000:'+ '0'.repeat(128);
+const assets={'/':['index.html','text/html; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8']};
+const server=http.createServer(async(req,res)=>{
+res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');if(prod)res.setHeader('Strict-Transport-Security','max-age=31536000');
+try{
+const url=new URL(req.url,'http://localhost').pathname;
+if(req.method==='GET'&&assets[url]){const [file,mime]=assets[url];res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-cache'});return res.end(fs.readFileSync(path.join(__dirname,'public',file)));}
+if(!url.startsWith('/api/'))throw fail(404,'Страница не найдена.');
+const tok=session(req), uid=tok?db.prepare('SELECT user_id FROM sessions WHERE token=? AND expires>?').get(tok,Date.now())?.user_id:null;
+if(req.method==='GET'){
+if(url==='/api/me')return send(res,200,{user:uid?getUser(uid):null});
+if(url==='/api/catalog')return send(res,200,{catalog,cases:cases.map(b=>{const items=weighted(b),total=items.reduce((s,x)=>s+x.weight,0);return {...b,odds:items.map(x=>({name:x.name,chance:x.weight/total*100}))}})});
+if(url==='/api/inventory'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,{items:inventory(uid),history:db.prepare('SELECT action,detail,created_at FROM history WHERE user_id=? ORDER BY id DESC LIMIT 15').all(uid),requests:db.prepare('SELECT id,items,anarchy,created_at FROM requests WHERE user_id=? ORDER BY id DESC LIMIT 20').all(uid)});}
+throw fail(404,'Не найдено.');}
+if(req.method!=='POST')throw fail(405,'Метод недоступен.');
+// Non-simple request header blocks cross-origin forms; no CORS is enabled.
+if(req.headers['x-fungrade']!=='1'||req.headers['sec-fetch-site']==='cross-site'||(req.headers.origin&&req.headers.origin!==(origin||`http://${req.headers.host}`)))throw fail(403,'Запрос отклонён.');
+const data=await body(req);
+if(url==='/api/register'||url==='/api/login'){
+limit('auth:'+req.socket.remoteAddress,12,15*60000);
+const nick=text(data.nick), password=typeof data.password==='string'?data.password:'', anarchy=text(data.anarchy);
+if(!/^[A-Za-z0-9_]{3,16}$/.test(nick)||password.length<10||password.length>128)throw fail(400,'Ник: 3–16 латинских символов, цифр или _. Пароль: 10–128 символов.');
+if(url==='/api/register'){
+if(!validAnarchy(anarchy))throw fail(400,'Укажи анархию (2–40 символов).');
+const hash=await hashPassword(password);let id;try{id=db.prepare('INSERT INTO users(nick,hash,anarchy) VALUES(?,?,?)').run(nick,hash,anarchy).lastInsertRowid;}catch(e){if(String(e.message).includes('UNIQUE'))throw fail(409,'Ник занят.');throw e;}login(res,id,tok);return send(res,201,{user:getUser(id)});}
+const u=db.prepare('SELECT id,hash FROM users WHERE nick=?').get(nick);if(!(await verify(password,u?.hash||dummyHash))||!u)throw fail(401,'Неверный ник или пароль.');login(res,u.id,tok);return send(res,200,{user:getUser(u.id)});
+}
+if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('user:'+uid,40,60000);
+if(url==='/api/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(tok);cookie(res,'',0);return send(res,200,{ok:true});}
+if(url==='/api/profile'){const a=text(data.anarchy);if(!validAnarchy(a))throw fail(400,'Укажи анархию (2–40 символов).');db.prepare('UPDATE users SET anarchy=? WHERE id=?').run(a,uid);return send(res,200,{user:getUser(uid)});}
+if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(box);addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
+if(url==='/api/upgrade'){const id=Number(data.inventoryId), target=itemById(data.targetId);const result=tx(()=>{const owned=inventory(uid).find(x=>x.id===id);if(!owned||!target||target.value<=owned.value)throw fail(400,'Выбери свой предмет и более дорогую цель.');const chance=Math.max(3,Math.min(75,Math.floor(owned.value/target.value*75)));const success=crypto.randomInt(100)<chance;db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);if(success)addItem(uid,target);log(uid,'Апгрейд',owned.item_name+' → '+target.name+': '+(success?'успех':'неудача'));return {success,chance,item:success?target:null};});return send(res,200,{...result,user:getUser(uid)});}
+if(url==='/api/sell'){const id=Number(data.inventoryId);tx(()=>{const item=inventory(uid).find(x=>x.id===id);if(!item)throw fail(400,'Предмет не найден.');db.prepare('DELETE FROM inventory WHERE id=? AND user_id=?').run(id,uid);db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(item.value,uid);log(uid,'Продажа',item.item_name);});return send(res,200,{user:getUser(uid)});}
+if(url==='/api/withdraw'){const ids=Array.isArray(data.inventoryIds)?[...new Set(data.inventoryIds.map(Number))]:[];if(!ids.length||ids.length>20||ids.some(x=>!Number.isSafeInteger(x)))throw fail(400,'Выбери 1–20 предметов.');const u=getUser(uid),items=inventory(uid).filter(x=>ids.includes(x.id));if(items.length!==ids.length)throw fail(400,'Предметы недоступны.');const names=items.map(x=>x.item_name);const requestId=db.prepare('INSERT INTO requests(user_id,nick,anarchy,items) VALUES(?,?,?,?)').run(uid,u.nick,u.anarchy,JSON.stringify(names)).lastInsertRowid;return send(res,200,{ok:true,requestId,telegramUrl:'https://t.me/pashkoboss?text='+encodeURIComponent(`Демо-заявка FunGrade #${requestId}\nНик: ${u.nick}\nАнархия: ${u.anarchy}\nПредметы: ${names.join(', ')}\nБез реальной выдачи.`)});}
+throw fail(404,'Не найдено.');
+}catch(e){if(!e.status)console.error(e);if(!res.headersSent)send(res,e.status||500,{error:e.status?e.message:'Внутренняя ошибка.'});else res.end();}});
+server.listen(Number(process.env.PORT??3000),()=>console.log('FunGrade listening on '+server.address().port));
