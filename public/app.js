@@ -68,8 +68,6 @@ function updateSelection(){
  const items=selectedItems(),total=items.reduce((n,x)=>n+x.value,0);
  $('#selectedTotal').textContent='Выбрано: '+items.length+' · '+total+' FC';
  $('#sellSelected').disabled=busy||!items.length||items.length>100;
- $('#withdrawBtn').disabled=busy||items.length>20||total<50;
- $('#withdrawHint').textContent=items.length>20?'Для заявки выбери не более 20 предметов.':total>=50?'Минимум для демо-заявки достигнут.':'Демо-вывод: нужно ещё '+(50-total)+' FC стоимости.';
  $('#selectAll').disabled=busy||!inventory.length;
 }
 $('#selectAll').onclick=()=>{const checks=[...document.querySelectorAll('.invcheck')];const full=checks.length>0&&checks.slice(0,100).every(c=>c.checked);checks.forEach((c,i)=>c.checked=!full&&i<100);updateSelection()};
@@ -149,20 +147,20 @@ function renderTreasure(){
 }
 $('#treasureStart').onclick=()=>action(async()=>{try{const d=await post('/api/treasure/start');treasure=d.round;updateUser(d.user);renderTreasure()}catch(e){await refresh();throw e}});
 function renderCollectibles(){
- const grid=$('#collectGrid'),owned=$('#collectOwned');grid.replaceChildren();owned.replaceChildren();
+ const grid=$('#collectGrid'),fcGrid=$('#fcGrid'),owned=$('#collectOwned');grid.replaceChildren();fcGrid.replaceChildren();owned.replaceChildren();
  if(!collectData){$('#collectStatus').textContent='Магазин недоступен.';return}
- $('#collectStatus').textContent=collectData.available?'Выбери предмет для покупки за звёзды.':'Оплата пока недоступна. Просмотр коллекции доступен.';
+ $('#collectStatus').textContent=collectData.available?'Выбери пакет FC или коллекционный предмет.':'Оплата пока недоступна. Просмотр коллекции доступен.';
  for(const x of collectData.offers){
   const card=node('article',null,'collect-card');card.append(node('div',x.icon,'collect-art'),node('strong',x.name),node('span',x.stars+' ⭐','collect-price'));
   const b=node('button','Выбрать','btn ghost');b.disabled=!collectData.available;
-  b.onclick=()=>action(async()=>{const d=await post('/api/collectibles/order',{itemId:x.id});$('#collectInvoiceText').textContent=x.name+' · '+x.stars+' ⭐. Покупка для аккаунта '+me.nick+'.';$('#collectInvoiceLink').href=d.url;$('#collectInvoice').classList.remove('hidden');$('#collectInvoice').scrollIntoView({block:'center'});await loadCollectibles()});
-  card.append(b);grid.append(card);
+  b.onclick=()=>action(async()=>{const accepted=x.kind==='fc'?confirm('Мне 18 лет или больше. '+x.name+' стоит '+x.stars+' ⭐. FC и выигрыши нельзя вывести или передать, в том числе на Minecraft.'):false;if(x.kind==='fc'&&!accepted)return;const d=await post('/api/collectibles/order',{itemId:x.id,accepted});$('#collectInvoiceText').textContent=x.name+' · '+x.stars+' ⭐. Покупка для аккаунта '+me.nick+'.';$('#collectInvoiceLink').href=d.url;$('#collectInvoice').classList.remove('hidden');$('#collectInvoice').scrollIntoView({block:'center'});await loadCollectibles()});
+  card.append(b);(x.kind==='fc'?fcGrid:grid).append(card);
  }
  if(!collectData.items.length)owned.textContent='Покупок пока нет.';
- for(const x of collectData.items){const row=node('div',null,'collect-admin-row');row.append(node('strong',x.icon+' '+x.name),node('span',x.stars+' ⭐ · '+(collectStatuses[x.status]||x.status),'muted small'));owned.append(row)}
+ for(const x of collectData.items){const row=node('div',null,'collect-admin-row');row.append(node('strong',x.icon+' '+x.name),node('span',x.stars+' ⭐ · '+(x.kind==='fc'&&x.status==='paid'?'Начислено':collectStatuses[x.status]||x.status),'muted small'));owned.append(row)}
 }
 async function loadCollectibles(){collectData=me?await api('/api/collectibles'):null;renderCollectibles()}
-$('#collectRefresh').onclick=()=>action(loadCollectibles);
+$('#collectRefresh').onclick=()=>action(refresh);
 async function refresh(){const d=await api('/api/me');updateUser(d.user);let data={items:[],history:[],requests:[]};if(me){const [inv,g]=await Promise.all([api('/api/inventory'),api('/api/treasure'),loadCollectibles()]);data=inv;treasure=g.round}else{treasure=null;collectData=null;renderCollectibles()}renderTreasure();inventory=data.items;upgrade=data.upgrade??null;renderInventory();renderHistory(data)}
 $('#welcomeBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала создай аккаунт.');const d=await post('/api/welcome');await animateCase('Бесплатный сундук',welcomeOdds,d.item);await refresh()});
 $('#grantForm').onsubmit=e=>{e.preventDefault();action(async()=>{const data=Object.fromEntries(new FormData(e.target));try{const result=await post('/api/admin/grant',data);$('#grantResult').textContent='Начислено '+data.amount+' FC игроку '+data.nick+'. Баланс: '+result.coins+' FC.';await refresh();toast('Начисление успешно');}finally{e.target.elements.key.value=''}})};
@@ -214,7 +212,7 @@ $('#upgradeBtn').onclick=()=>action(async()=>{
  if(d.bonusCount)$('#upgradeResult').textContent+=' · Бонус: Сфера Бестии ×'+d.bonusCount;
  await refresh();
 });
-$('#withdrawBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала войди в аккаунт.');const ids=[...document.querySelectorAll('.invcheck:checked')].map(x=>Number(x.value));const d=await post('/api/withdraw',{inventoryIds:ids});await refresh();const btn=node('a','Открыть Telegram: заявка #'+d.requestId,'telegram');btn.href=d.telegramUrl;btn.target='_blank';btn.rel='noopener';$('#history').prepend(btn);$('#activity').scrollIntoView();toast('Демо-заявка сохранена')});
 (async()=>{await refresh();const d=await api('/api/catalog');catalog=d.catalog;cases=d.cases;welcomeOdds=d.welcomeOdds;renderCases();fillOdds($('#welcomeOdds .odds'),welcomeOdds);renderUpgrade();})().catch(e=>toast(e.message));
+
 
 

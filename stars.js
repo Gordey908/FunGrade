@@ -1,6 +1,9 @@
 'use strict';
 const crypto=require('node:crypto');
 const SHOP_TTL=24*60*60*1000;
+const FC_PACKS=[10,25,50,100].map(value=>({id:'fc_pack_'+value,name:value+' FC',icon:'🪙',value,kind:'fc'}));
+const FC_LIMIT_STARS=200;
+const fcPack=id=>FC_PACKS.find(x=>x.id===id);
 module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callApi}){
  const cfg=config||{enabled:process.env.TELEGRAM_STARS_ENABLED==='1',token:process.env.TELEGRAM_BOT_TOKEN,secret:process.env.TELEGRAM_WEBHOOK_SECRET,username:process.env.TELEGRAM_BOT_USERNAME};
  const configured=!!(cfg.enabled&&cfg.token&&/^[A-Za-z0-9_-]{32,256}$/.test(cfg.secret||'')&&cfg.username&&origin);
@@ -11,9 +14,10 @@ module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callAp
  CREATE INDEX IF NOT EXISTS collectible_user ON collectible_orders(user_id,created_at);
  CREATE TABLE IF NOT EXISTS collectible_payment_issues(charge_id TEXT PRIMARY KEY,payer TEXT,payload TEXT,stars INTEGER,created_at INTEGER NOT NULL);`);
  const order=id=>db.prepare('SELECT * FROM collectible_orders WHERE id=?').get(id);
- const view=r=>({id:r.id,item_id:r.item_id,name:r.item_name,icon:r.icon,stars:r.stars,status:r.status,created_at:r.created_at});
+ const view=r=>({id:r.id,item_id:r.item_id,name:r.item_name,icon:r.icon,stars:r.stars,status:r.status,created_at:r.created_at,kind:fcPack(r.item_id)?'fc':'collectible'});
  const list=(uid,admin=false)=>db.prepare("SELECT * FROM collectible_orders WHERE user_id=? AND (status IN ('paid','refunding','refunded') OR (?=0 AND created_at>?)) ORDER BY created_at DESC LIMIT 200").all(uid,Number(admin),Date.now()-SHOP_TTL).map(view);
- const offers=()=>catalog.map(x=>({id:x.id,name:x.name,icon:x.icon,stars:x.value*2}));
+ const offers=()=>[...FC_PACKS,...catalog].map(x=>({id:x.id,name:x.name,icon:x.icon,stars:x.value*2,kind:x.kind||'collectible'}));
+ const recentFC=(uid,payer=null)=>db.prepare("SELECT COALESCE(SUM(stars),0) n FROM collectible_orders WHERE item_id LIKE 'fc_pack_%' AND status IN ('approved','paid','refunding','refunded') AND updated_at>? AND (user_id=? OR payer=?)").get(Date.now()-SHOP_TTL,uid,payer).n;
  async function api(method,args={}){
   if(callApi)return callApi(method,args);
   const resp=await fetch('https://api.telegram.org/bot'+cfg.token+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args),signal:AbortSignal.timeout(8000)});
@@ -34,12 +38,14 @@ module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callAp
  }
  const secure=(a,b)=>crypto.timingSafeEqual(crypto.createHash('sha256').update(String(a||'')).digest(),crypto.createHash('sha256').update(String(b||'')).digest());
  const verify=header=>configured&&secure(header,cfg.secret);
- async function create(uid,itemId){
+ async function create(uid,itemId,accepted=false){
   if(!ready)throw fail(503,'Магазин звёзд пока недоступен.');
-  const item=catalog.find(x=>x.id===itemId);if(!item)throw fail(400,'Предмет не найден.');
+  const item=fcPack(itemId)||catalog.find(x=>x.id===itemId);if(!item)throw fail(400,'Предмет не найден.');
+  if(item.kind==='fc'&&accepted!==true)throw fail(400,'Подтверди, что тебе 18+ и FC не подлежат выводу.');
+  if(item.kind==='fc'&&recentFC(uid)+item.value*2>FC_LIMIT_STARS)throw fail(429,'Лимит пополнений FC: 200 звёзд за 24 часа.');
   const id=crypto.randomBytes(20).toString('hex'),cost=item.value*2,now=Date.now();
   db.prepare("INSERT INTO collectible_orders(id,user_id,item_id,item_name,icon,stars,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'pending',?,?)").run(id,uid,item.id,item.name,item.icon,cost,now,now);
-  let link;try{link=await api('createInvoiceLink',{title:Array.from(item.name).slice(0,32).join(''),description:'Коллекционный предмет FunGrade. Без FC, апгрейдов, продажи и вывода. Поддержка: @pashkoboss.',payload:id,currency:'XTR',prices:[{label:'Коллекционный предмет',amount:cost}]})}catch{throw fail(503,'Telegram не создал счёт. Попробуй позже.')}
+  let link;try{link=await api('createInvoiceLink',{title:Array.from(item.name).slice(0,32).join(''),description:item.kind==='fc'?'Виртуальные FC для симулятора 18+. Нельзя вывести, передать или обменять на деньги, Stars либо ресурсы других игр. Поддержка: @pashkoboss.':'Коллекционный предмет FunGrade. Без FC, апгрейдов, продажи и вывода. Поддержка: @pashkoboss.',payload:id,currency:'XTR',prices:[{label:item.kind==='fc'?'Игровые FC':'Коллекционный предмет',amount:cost}]})}catch{throw fail(503,'Telegram не создал счёт. Попробуй позже.')}
   if(typeof link!=='string'||!/^https:\/\/t\.me\/(?:\$|invoice\/)[A-Za-z0-9_+\-=]+$/.test(link))throw fail(503,'Некорректная ссылка Telegram.');
   return {order:view(order(id)),url:link};
  }
@@ -51,6 +57,8 @@ module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callAp
  function applyRefund(r,adminId,reason){
   if(!r||r.status==='refunded')return;
   db.prepare("UPDATE collectible_orders SET status='refunded',updated_at=? WHERE id=?").run(Date.now(),r.id);
+  const pack=fcPack(r.item_id);
+  if(pack){const balance=db.prepare('SELECT coins FROM users WHERE id=?').get(r.user_id).coins;const removed=Math.min(balance,pack.value);db.prepare('UPDATE users SET coins=coins-? WHERE id=?').run(removed,r.user_id);log(r.user_id,'Коррекция FC при возврате','−'+removed+' FC');}
   log(r.user_id,'Возврат Stars',r.item_name+' · '+r.stars+' ⭐');
   if(adminId)log(adminId,'Отзыв покупки',r.item_name+' · '+r.stars+' ⭐ · '+(reason||''));
  }
@@ -60,7 +68,7 @@ module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callAp
    const payer=String(q.from?.id??''),r=order(String(q.invoice_payload||''));
    let ok=false;
    if(r&&q.currency==='XTR'&&q.total_amount===r.stars&&/^\d+$/.test(payer)&&typeof q.id==='string'){
-    if(r.status==='pending'&&Date.now()-r.created_at<SHOP_TTL){
+    if(r.status==='pending'&&Date.now()-r.created_at<SHOP_TTL&&(!fcPack(r.item_id)||recentFC(r.user_id,payer)+r.stars<=FC_LIMIT_STARS)){
      ok=!!db.prepare("UPDATE collectible_orders SET status='approved',payer=?,query_id=?,updated_at=? WHERE id=? AND status='pending'").run(payer,q.id,Date.now(),r.id).changes;
     }else if(r.status==='approved'&&r.payer===payer&&r.query_id===q.id)ok=true;
    }
@@ -75,7 +83,9 @@ module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callAp
     const r=order(String(p.invoice_payload||''));
     if(!r||r.status!=='approved'||r.payer!==payer||p.currency!=='XTR'||p.total_amount!==r.stars||typeof charge!=='string'||!charge){paymentIssue(p,payer);return;}
     db.prepare("UPDATE collectible_orders SET status='paid',charge_id=?,updated_at=? WHERE id=?").run(charge,Date.now(),r.id);
-    log(r.user_id,'Коллекция Stars',r.item_name+' · '+r.stars+' ⭐');
+    const pack=fcPack(r.item_id);
+    if(pack){db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(pack.value,r.user_id);log(r.user_id,'Пополнение Stars','+'+pack.value+' FC · '+r.stars+' ⭐');}
+    else log(r.user_id,'Коллекция Stars',r.item_name+' · '+r.stars+' ⭐');
    });return;
   }
   const refund=msg.refunded_payment;
@@ -85,7 +95,7 @@ module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callAp
    });return;
   }
   if(typeof msg.text==='string'&&/^\/(?:start|terms|paysupport)(?:@\w+)?(?:\s|$)/.test(msg.text)&&msg.chat?.id){
-   await api('sendMessage',{chat_id:msg.chat.id,text:'FunGrade: '+origin+'/#collectibles\nКоллекционные предметы за Stars, без игровой валюты и вывода. Поддержка и вопросы возврата: @pashkoboss. При отзыве оплаченного предмета возвращаются звёзды.'});
+   await api('sendMessage',{chat_id:msg.chat.id,text:'FunGrade: '+origin+'/#collectibles\nВиртуальные FC и коллекционные предметы за Stars. FC и выигрыши не выводятся и не передаются, в том числе в другие игры. Поддержка и вопросы возврата: @pashkoboss. При отзыве оплаченного предмета возвращаются звёзды.'});
   }
  }
  async function revoke(uid,targetId,id,reason){
@@ -99,3 +109,4 @@ module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callAp
  }
  return {configure,verify,update,create,revoke,list,offers,available:()=>ready};
 };
+

@@ -11,7 +11,7 @@ test('Stars checkout, verified receipts, isolated collection, refunds',async()=>
  await assert.rejects(shop.create(1,'beast'),e=>e.status===503);
  assert.equal(await shop.configure(),true);assert.equal(shop.available(),true);
  assert.equal(shop.verify('wrong'),false);assert.equal(shop.verify('test-secret-abcdefghijklmnopqrstuvwxyz'),true);
- assert.equal(shop.offers()[0].stars,10);
+ assert.equal(shop.offers().find(x=>x.id==='beast').stars,10);
  const purchase=await shop.create(1,'beast'),id=purchase.order.id;
  assert.equal(purchase.url,'https://t.me/$test_invoice');assert.equal(purchase.order.stars,10);assert.equal(shop.list(2).length,0);
  const invoice=calls.find(x=>x.method==='createInvoiceLink').args;assert.equal(invoice.currency,'XTR');assert.equal(invoice.prices[0].amount,10);
@@ -30,5 +30,21 @@ test('Stars checkout, verified receipts, isolated collection, refunds',async()=>
  refundOk=true;await shop.revoke(2,1,id,'test refund');assert.equal(shop.list(1)[0].status,'refunded');assert.equal(calls.at(-1).args.telegram_payment_charge_id,'charge-1');
  await assert.rejects(shop.revoke(2,1,id,'repeat'),e=>e.status===409);
  assert.equal(history.filter(x=>x[1]==='Возврат Stars').length,1);
+ await assert.rejects(shop.create(1,'fc_pack_25'),e=>e.status===400);
+ const fc=await shop.create(1,'fc_pack_25',true),fcId=fc.order.id;
+ assert.equal(fc.order.stars,50);assert.equal(fc.order.kind,'fc');
+ const fq={id:'fcq',from:{id:123},invoice_payload:fcId,currency:'XTR',total_amount:50};
+ await shop.update({pre_checkout_query:fq});assert.equal(calls.at(-1).args.ok,true);
+ const fp={currency:'XTR',total_amount:50,invoice_payload:fcId,telegram_payment_charge_id:'charge-fc'};
+ await shop.update({message:{from:{id:123},successful_payment:fp}});
+ await shop.update({message:{from:{id:123},successful_payment:fp}});
+ assert.equal(db.prepare('SELECT coins FROM users WHERE id=1').get().coins,125);
+ assert.equal(db.prepare('SELECT coins FROM users WHERE id=2').get().coins,200);
+ await assert.rejects(shop.create(1,'fc_pack_100',true),e=>e.status===429);
+ await shop.revoke(2,1,fcId,'test FC refund');
+ assert.equal(db.prepare('SELECT coins FROM users WHERE id=1').get().coins,100);
+ await shop.update({message:{refunded_payment:fp}});
+ assert.equal(db.prepare('SELECT coins FROM users WHERE id=1').get().coins,100);
  db.close();
 });
+

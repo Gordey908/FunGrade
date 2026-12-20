@@ -4,7 +4,7 @@ const {spawn}=require('node:child_process');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-test('account, case, inventory, demo request, isolation, session',async()=>{
+test('account, case, inventory, withdrawal blocked, isolation, session',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fg-test-'));
  const rngFile=path.join(dir,'force-rolls.cjs');
  fs.writeFileSync(rngFile,"const c=require('node:crypto'), original=c.randomInt;let n=0; c.randomInt=(...args)=>args.length===1&&args[0]===10000?([0,9999,9999,9999,9999,0][n++]??9999):original(...args);");
@@ -64,10 +64,10 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  assert.equal((await call('/api/inventory')).data.items.length,quantity);
  assert.equal((await call('/api/case/open',{caseId:'starter'})).data.user.coins,490);
  const inv=(await call('/api/inventory')).data.items;assert.equal(inv.length,quantity+1);
- const low=inv.find(x=>x.value===1);assert.equal((await call('/api/withdraw',{inventoryIds:[low.id]})).status,400);
+ const low=inv.find(x=>x.value===1);assert.equal((await call('/api/withdraw',{inventoryIds:[low.id]})).status,410);
  const requestDb=new (require('node:sqlite').DatabaseSync)(path.join(dir,'fungrade-v2.sqlite'));const requestUser=requestDb.prepare('SELECT id FROM users WHERE nick=?').get(account.nick);
  const requestItem=Number(requestDb.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(requestUser.id,'spawner_100').lastInsertRowid);
- const req=await call('/api/withdraw',{inventoryIds:[requestItem]});assert.equal(req.status,200);assert.equal(req.data.total,57);assert.match(req.data.telegramUrl,/t.me\/pashkoboss/);
+ const req=await call('/api/withdraw',{inventoryIds:[requestItem]});assert.equal(req.status,410);assert.equal(req.data.telegramUrl,undefined);
  requestDb.prepare('DELETE FROM inventory WHERE id=?').run(requestItem);requestDb.close();
  const first=jar.get('fg');
  await call('/api/logout',{});assert.equal((await call('/api/inventory')).status,401);
@@ -159,5 +159,6 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  assert.equal((await call('/api/treasure')).data.round.finished,true);gameDb.close();
  }finally{child.kill();await new Promise(r=>child.once('exit',r));fs.rmSync(dir,{recursive:true,force:true})}
 });
+
 
 
