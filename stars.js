@@ -5,13 +5,14 @@ const FC_PACKS=[10,25,50,100].map(value=>({id:'fc_pack_'+value,name:value+' FC',
 const FC_LIMIT_STARS=200;
 const fcPack=id=>FC_PACKS.find(x=>x.id===id);
 module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callApi}){
- const cfg=config||{enabled:process.env.TELEGRAM_STARS_ENABLED==='1',token:process.env.TELEGRAM_BOT_TOKEN,secret:process.env.TELEGRAM_WEBHOOK_SECRET,username:process.env.TELEGRAM_BOT_USERNAME};
+ const cfg=config||{enabled:process.env.TELEGRAM_STARS_ENABLED==='1',token:process.env.TELEGRAM_BOT_TOKEN,secret:process.env.TELEGRAM_WEBHOOK_SECRET,username:process.env.TELEGRAM_BOT_USERNAME,notifyUsername:process.env.TELEGRAM_NOTIFY_USERNAME||'pashkoboss'};
  const configured=!!(cfg.enabled&&cfg.token&&/^[A-Za-z0-9_-]{32,256}$/.test(cfg.secret||'')&&cfg.username&&origin);
  let ready=false;
  db.exec(`CREATE TABLE IF NOT EXISTS collectible_orders(
  id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),item_id TEXT NOT NULL,item_name TEXT NOT NULL,icon TEXT NOT NULL,stars INTEGER NOT NULL CHECK(stars>0),status TEXT NOT NULL CHECK(status IN ('pending','approved','paid','refunding','refunded')),
  payer TEXT,query_id TEXT,charge_id TEXT UNIQUE,reason TEXT,admin_id INTEGER REFERENCES users(id),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS collectible_user ON collectible_orders(user_id,created_at);
+ CREATE TABLE IF NOT EXISTS stars_notification_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1),chat_id TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS collectible_payment_issues(charge_id TEXT PRIMARY KEY,payer TEXT,payload TEXT,stars INTEGER,created_at INTEGER NOT NULL);`);
  const order=id=>db.prepare('SELECT * FROM collectible_orders WHERE id=?').get(id);
  const view=r=>({id:r.id,item_id:r.item_id,name:r.item_name,icon:r.icon,stars:r.stars,status:r.status,created_at:r.created_at,kind:fcPack(r.item_id)?'fc':'collectible'});
@@ -78,7 +79,7 @@ module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callAp
   const p=msg.successful_payment;
   if(p){
    const payer=String(msg.from?.id??''),charge=p.telegram_payment_charge_id;
-   tx(()=>{
+   const paid=tx(()=>{
     const duplicate=typeof charge==='string'&&db.prepare('SELECT id FROM collectible_orders WHERE charge_id=?').get(charge);if(duplicate)return;
     const r=order(String(p.invoice_payload||''));
     if(!r||r.status!=='approved'||r.payer!==payer||p.currency!=='XTR'||p.total_amount!==r.stars||typeof charge!=='string'||!charge){paymentIssue(p,payer);return;}
@@ -86,13 +87,30 @@ module.exports=function createStars({db,catalog,tx,log,fail,origin,config,callAp
     const pack=fcPack(r.item_id);
     if(pack){db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(pack.value,r.user_id);log(r.user_id,'Пополнение Stars','+'+pack.value+' FC · '+r.stars+' ⭐');}
     else log(r.user_id,'Коллекция Stars',r.item_name+' · '+r.stars+' ⭐');
-   });return;
+    return r;
+   });
+   if(paid){
+    const owner=db.prepare('SELECT chat_id FROM stars_notification_owner WHERE singleton=1').get();
+    if(owner)try{await api('sendMessage',{chat_id:owner.chat_id,text:'✅ FunGrade: получена оплата\nПокупка: '+paid.item_name+'\nСумма: '+paid.stars+' ⭐'});}catch{console.warn('Stars owner notification failed; payment remains confirmed');}
+   }
+   return;
   }
   const refund=msg.refunded_payment;
   if(refund){
    tx(()=>{const r=db.prepare('SELECT * FROM collectible_orders WHERE charge_id=?').get(String(refund.telegram_payment_charge_id||''));
     if(r&&refund.currency==='XTR'&&refund.total_amount===r.stars)applyRefund(r,r.admin_id,r.reason);
    });return;
+  }
+  // Bind once from a Telegram-authenticated private chat. No buyer information is sent.
+  if(typeof msg.text==='string'&&/^\/notify(?:@\w+)?(?:\s|$)/.test(msg.text)&&msg.chat?.type==='private'&&String(msg.chat.id)===String(msg.from?.id)){
+   const username=String(msg.from?.username||'').toLowerCase();
+   const expected=String(cfg.notifyUsername||'').replace(/^@/,'').toLowerCase();
+   if(!expected||username!==expected)return;
+   const chatId=String(msg.chat.id);
+   db.prepare('INSERT OR IGNORE INTO stars_notification_owner(singleton,chat_id) VALUES(1,?)').run(chatId);
+   const owner=db.prepare('SELECT chat_id FROM stars_notification_owner WHERE singleton=1').get();
+   if(owner.chat_id===chatId)await api('sendMessage',{chat_id:chatId,text:'✅ Уведомления FunGrade о подтверждённых покупках включены.'});
+   return;
   }
   if(typeof msg.text==='string'&&/^\/(?:start|terms|paysupport)(?:@\w+)?(?:\s|$)/.test(msg.text)&&msg.chat?.id){
    await api('sendMessage',{chat_id:msg.chat.id,text:'FunGrade: '+origin+'/#collectibles\nВиртуальные FC и коллекционные предметы за Stars. FC и выигрыши не выводятся и не передаются, в том числе в другие игры. Поддержка и вопросы возврата: @pashkoboss. При отзыве оплаченного предмета возвращаются звёзды.'});
