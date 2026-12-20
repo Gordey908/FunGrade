@@ -10,7 +10,7 @@ scene.render.resolution_x=256;scene.render.resolution_y=256;scene.render.resolut
 scene.render.film_transparent=True;scene.render.image_settings.file_format='PNG';scene.render.image_settings.color_mode='RGBA'
 scene.view_settings.view_transform='AgX'
 scene.world.color=(.26,.26,.26)
-scene.render.threads_mode='FIXED';scene.render.threads=4
+scene.render.threads_mode='FIXED';scene.render.threads=min(8,os.cpu_count() or 4)
 def mat(name,c,metal=0,rough=.4):
  m=bpy.data.materials.new(name);m.diffuse_color=(*c,1);m.use_nodes=True
  n=m.node_tree.nodes.get('Principled BSDF');n.inputs['Base Color'].default_value=(*c,1);n.inputs['Metallic'].default_value=metal;n.inputs['Roughness'].default_value=rough
@@ -90,13 +90,20 @@ area('Key',(-3,-4,6),670,(1,.86,.68),4)
 area('Fill',(4,-3,3),420,(.70,.82,1),4)
 area('Rim',(0,4,5),750,(1,.90,.70),3)
 # Render all orientations and the opening sequence into individual frames.
-scene.render.resolution_x=200;scene.render.resolution_y=200
-scene.cycles.samples=40
+scene.render.resolution_x=320;scene.render.resolution_y=320
+scene.cycles.samples=48
+scene.cycles.pixel_filter_type='BLACKMAN_HARRIS'
+scene.cycles.filter_width=1.0
 palettes=[((.11,.18,.29),(.22,.36,.53),(.55,.67,.82)),((.035,.20,.17),(.09,.38,.32),(.58,.79,.70)),((.27,.105,.033),(.46,.21,.07),(.82,.49,.13))]
 def setcolor(m,c):
  m.diffuse_color=(*c,1);m.node_tree.nodes.get('Principled BSDF').inputs['Base Color'].default_value=(*c,1)
 for tier,(base,pan,metal) in enumerate(palettes):
  setcolor(body,base);setcolor(panel,pan);setcolor(gold,metal);setcolor(steel,tuple(min(1,v*1.16) for v in metal))
+ root.rotation_euler.z=0;lid.rotation_euler.x=0
+ camera.data.ortho_scale=3.65;point(camera,(0,0,.74))
+ scene.render.resolution_x=512;scene.render.resolution_y=512;scene.cycles.samples=64
+ scene.render.filepath=str(out/f't{tier}-cover.png');bpy.ops.render.render(write_still=True)
+ scene.render.resolution_x=320;scene.render.resolution_y=320;scene.cycles.samples=48
  for f in range(33):
   root.rotation_euler.z=2*pi*f/24 if f<24 else 0
   lid.rotation_euler.x=0 if f<24 else -math.radians((f-23)*105/9)

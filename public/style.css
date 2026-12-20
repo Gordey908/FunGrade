@@ -161,3 +161,9 @@ header{background:#0c1020ee}.primary{background:linear-gradient(125deg,#5269e7,#
 @media(hover:hover) and (prefers-reduced-motion:no-preference){.case-card:hover .card-render{transform:translateY(-4px) scale(1.025)}}
 @media(max-width:700px){.card-render{width:175px}.hero-render{width:235px}}
 @media(max-width:480px){.chest-stage{height:208px}.opening-render{width:198px}.chest-stage .chest-shadow{top:calc(50% + 65px)}}
+
+/* High-DPI cover renders: separate, native 512px art instead of a 200px atlas crop. */
+.chest-render:not(.opening-render),.chest-render.loading-render{background-size:100% 100%;background-position:center}
+.chest-silver:not(.opening-render),.chest-silver.loading-render{background-image:url('/chest-silver-cover.webp')}
+.chest-teal:not(.opening-render),.chest-teal.loading-render{background-image:url('/chest-teal-cover.webp')}
+.chest-gold:not(.opening-render),.chest-gold.loading-render{background-image:url('/chest-gold-cover.webp')}

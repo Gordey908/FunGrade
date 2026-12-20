@@ -1,10 +1,12 @@
 const $=s=>document.querySelector(s);
+const chestSpriteLoads=new Map();
+function preloadChestSprite(skin){if(!chestSpriteLoads.has(skin)){const image=new Image();const loaded=new Promise(resolve=>{image.onload=()=>resolve(true);image.onerror=()=>resolve(false)});image.src='/'+skin+'.webp';chestSpriteLoads.set(skin,{image,loaded})}return chestSpriteLoads.get(skin).loaded}
 let me=null,inventory=[],catalog=[],cases=[],busy=false,upgrade=null,upgradeMode='item',serverOffset=0,adminInventory=null,welcomeOdds=[],treasure=null,collectData=null;
 async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Content-Type':'application/json','X-FunGrade':'1'}});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
 async function action(fn){if(busy)return;busy=true;updateChance();updateWelcome();updateSelection();updateTreasureControls();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance();updateWelcome();updateSelection();updateTreasureControls()}}
-function updateUser(u){if(me?.id!==u?.id){$('#caseDrop').classList.add('hidden');treasure=null;collectData=null;$('#collectInvoice').classList.add('hidden');clearAdminInventory();$('#adminInventoryForm').reset();$('#adminReason').value='';}me=u;if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);updateWelcome();$('#lossProgress').textContent='Учтено после последнего бонуса: '+(u?.loss_remainder??0)+' FC';if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
+function updateUser(u){if(me?.id!==u?.id){$('#caseDrop').classList.add('hidden');treasure=null;collectData=null;$('#collectInvoice').classList.add('hidden');clearAdminInventory();$('#adminInventoryForm').reset();$('#adminReason').value='';}me=u;if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);updateWelcome();$('#lossProgress').textContent='Учтено после последнего бонуса: '+(u?.loss_remainder??0)+' FC';if(u){for(const skin of ['chest-silver','chest-teal','chest-gold'])preloadChestSprite(skin);$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
 function updateWelcome(){
  const left=Math.max(0,(me?.welcome_next_at??0)-(Date.now()+serverOffset));const btn=$('#welcomeBtn'),state=$('#welcomeState');
  btn.disabled=busy||!me||left>0;btn.textContent=left?'Сундук на перезарядке':'Открыть бесплатно';
@@ -29,7 +31,7 @@ function animateCase(name,entries,winner,tier=0){
  const dialog=$('#caseRoulette'),track=$('#rouletteTrack'),windowEl=$('#rouletteWindow'),button=$('#rouletteButton'),status=$('#rouletteStatus');
  const stage=$('#chestStage'),chest=$('#openingChest');
  $('#rouletteTitle').textContent=name;status.textContent='Сундук вращается…';status.classList.remove('revealed');
- stage.dataset.tier=String(tier);stage.classList.remove('is-open');stage.hidden=false;windowEl.hidden=true;chest.className='chest-render opening-render '+chestSkin(tier);setChestFrame(chest,0);
+ stage.dataset.tier=String(tier);stage.classList.remove('is-open');stage.hidden=false;windowEl.hidden=true;chest.className='chest-render opening-render loading-render '+chestSkin(tier);setChestFrame(chest,0);
  track.replaceChildren();track.style.transform='none';
  const {items,winnerIndex}=makeReel(entries,winner);
  for(const item of items){
@@ -68,10 +70,15 @@ function animateCase(name,entries,winner,tier=0){
   });
   (async()=>{
    try{
+    const loaded=await Promise.race([preloadChestSprite(chestSkin(tier)),new Promise(resolve=>setTimeout(()=>resolve(false),3000))]);
+    if(done)return;
+    if(loaded){
+    chest.classList.remove('loading-render');
     await spinFrames(0,23,1100);
     if(done)return;
     setChestFrame(chest,0);status.textContent='Сундук открывается…';stage.classList.add('is-open');
     await spinFrames(24,32,650);
+    }
     if(done)return;
     showReel();status.textContent='Рулетка предметов…';
     await play(track,[{transform:'translateX(0px)'},{transform:'translateX('+offset()+'px)'}],{duration:2350,easing:'cubic-bezier(.13,.72,.13,1)'});
