@@ -1,10 +1,10 @@
 const $=s=>document.querySelector(s);
-let me=null,inventory=[],catalog=[],cases=[],busy=false,upgrade=null,upgradeMode='item',serverOffset=0,adminInventory=null,welcomeOdds=[];
+let me=null,inventory=[],catalog=[],cases=[],busy=false,upgrade=null,upgradeMode='item',serverOffset=0,adminInventory=null,welcomeOdds=[],treasure=null;
 async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Content-Type':'application/json','X-FunGrade':'1'}});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
-async function action(fn){if(busy)return;busy=true;updateChance();updateWelcome();updateSelection();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance();updateWelcome();updateSelection()}}
-function updateUser(u){if(me?.id!==u?.id){$('#caseDrop').classList.add('hidden');clearAdminInventory();$('#adminInventoryForm').reset();$('#adminReason').value='';}me=u;if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);updateWelcome();$('#lossProgress').textContent='Учтено после последнего бонуса: '+(u?.loss_remainder??0)+' FC';if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
+async function action(fn){if(busy)return;busy=true;updateChance();updateWelcome();updateSelection();updateTreasureControls();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance();updateWelcome();updateSelection();updateTreasureControls()}}
+function updateUser(u){if(me?.id!==u?.id){$('#caseDrop').classList.add('hidden');treasure=null;clearAdminInventory();$('#adminInventoryForm').reset();$('#adminReason').value='';}me=u;if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);updateWelcome();$('#lossProgress').textContent='Учтено после последнего бонуса: '+(u?.loss_remainder??0)+' FC';if(u){$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
 function updateWelcome(){
  const left=Math.max(0,(me?.welcome_next_at??0)-(Date.now()+serverOffset));const btn=$('#welcomeBtn'),state=$('#welcomeState');
  btn.disabled=busy||!me||left>0;btn.textContent=left?'Сундук на перезарядке':'Открыть бесплатно';
@@ -126,7 +126,29 @@ function animateRoll(d){
 function renderHistory(d){const el=$('#history');el.replaceChildren();if(!me){el.textContent='Войди в аккаунт.';return}if(!d.history.length&&!d.requests.length){el.textContent='История пока пуста.';return}d.history.forEach(x=>el.append(node('div',x.action+' · '+x.detail,'history-row')));d.requests.forEach(x=>el.append(node('div','Демо-заявка #'+x.id+' · '+x.anarchy+' · '+JSON.parse(x.items).join(', '),'history-row')))}
 $('#showRegister').onclick=()=>{$('#loginForm').classList.add('hidden');$('#registerForm').classList.remove('hidden');};
 $('#showLogin').onclick=()=>{$('#registerForm').classList.add('hidden');$('#loginForm').classList.remove('hidden');};
-async function refresh(){const d=await api('/api/me');updateUser(d.user);let data={items:[],history:[],requests:[]};if(me)data=await api('/api/inventory');inventory=data.items;upgrade=data.upgrade??null;renderInventory();renderHistory(data)}
+function updateTreasureControls(){
+ const active=!!treasure&&!treasure.finished;
+ $('#treasureStart').disabled=busy||!me||active||(me.coins<30);
+ $('#treasureStart').textContent=active?'Раунд уже начат':treasure?.finished?'Новый раунд за 30 FC':'Начать за 30 FC';
+ for(const btn of document.querySelectorAll('.treasure-cell'))btn.disabled=busy||!active||btn.dataset.opened==='1';
+}
+function renderTreasure(){
+ const grid=$('#treasureGrid'),opened=new Map((treasure?.opened??[]).map(x=>[x.cell,x.kind])),remaining=new Set(treasure?.finished?treasure.remainingChests:[]);
+ grid.replaceChildren();
+ for(let i=0;i<64;i++){
+  const kind=opened.get(i),missed=remaining.has(i),cell=node('button',kind==='chest'?'🧰':kind==='bomb'?'💣':missed?'🧰':'','treasure-cell');
+  cell.type='button';cell.dataset.opened=kind?'1':'0';cell.setAttribute('aria-label','Ряд '+(Math.floor(i/8)+1)+', клетка '+(i%8+1)+(kind==='chest'?': сундук':kind==='bomb'?': бомба':missed?': ненайденный сундук':': закрыта'));
+  if(kind)cell.classList.add(kind);else if(missed)cell.classList.add('missed');
+  cell.onclick=()=>action(async()=>{try{const d=await post('/api/treasure/open',{roundId:treasure?.id,cell:i});treasure=d.round;updateUser(d.user);renderTreasure();if(d.round.finished)await refresh()}catch(e){await refresh();throw e}});
+  grid.append(cell);
+ }
+ $('#treasureAttempts').textContent=treasure?.attempts??7;$('#treasureFound').textContent=(treasure?.found??0)+' / 5';$('#treasureEarned').textContent=(treasure?.earned??0)+' FC';
+ const last=treasure?.opened?.at(-1);const closed=64-(treasure?.opened?.length??0),left=5-(treasure?.found??0);$('#treasureOdds').textContent=treasure?.finished?'Раунд завершён.':'Шанс следующего сундука: '+left+' из '+closed+' ('+(100*left/closed).toLocaleString('ru-RU',{maximumFractionDigits:2})+'%)';
+ $('#treasureStatus').textContent=treasure?.finished?'Раунд завершён. Получено '+treasure.earned+' FC · итог '+(treasure.earned-30>=0?'+':'')+(treasure.earned-30)+' FC.':last?(last.kind==='chest'?'Найден сундук: +15 FC.':'Бомба: −1 попытка.')+' Закрытые сундуки переместились.':treasure?'Раунд начат. Выбери клетку.':'Начни раунд, чтобы открыть клетки.';
+ updateTreasureControls();
+}
+$('#treasureStart').onclick=()=>action(async()=>{try{const d=await post('/api/treasure/start');treasure=d.round;updateUser(d.user);renderTreasure()}catch(e){await refresh();throw e}});
+async function refresh(){const d=await api('/api/me');updateUser(d.user);let data={items:[],history:[],requests:[]};if(me){const [inv,g]=await Promise.all([api('/api/inventory'),api('/api/treasure')]);data=inv;treasure=g.round}else treasure=null;renderTreasure();inventory=data.items;upgrade=data.upgrade??null;renderInventory();renderHistory(data)}
 $('#welcomeBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала создай аккаунт.');const d=await post('/api/welcome');await animateCase('Бесплатный сундук',welcomeOdds,d.item);await refresh()});
 $('#grantForm').onsubmit=e=>{e.preventDefault();action(async()=>{const data=Object.fromEntries(new FormData(e.target));try{const result=await post('/api/admin/grant',data);$('#grantResult').textContent='Начислено '+data.amount+' FC игроку '+data.nick+'. Баланс: '+result.coins+' FC.';await refresh();toast('Начисление успешно');}finally{e.target.elements.key.value=''}})};
 function clearAdminInventory(){adminInventory=null;$('#adminInventoryResult').classList.add('hidden');$('#adminItems').replaceChildren();$('#adminInventoryStatus').textContent='';$('#adminRemove').disabled=true}

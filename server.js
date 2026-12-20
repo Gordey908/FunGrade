@@ -34,7 +34,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT
 CREATE TABLE IF NOT EXISTS registrations(user_id INTEGER PRIMARY KEY REFERENCES users(id),network TEXT NOT NULL,device TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS registrations_network ON registrations(network);
 CREATE INDEX IF NOT EXISTS registrations_device ON registrations(device);
-CREATE TABLE IF NOT EXISTS upgrade_quotes(user_id INTEGER PRIMARY KEY REFERENCES users(id),token TEXT NOT NULL,penalty INTEGER NOT NULL CHECK(penalty BETWEEN 6 AND 15));`);
+CREATE TABLE IF NOT EXISTS upgrade_quotes(user_id INTEGER PRIMARY KEY REFERENCES users(id),token TEXT NOT NULL,penalty INTEGER NOT NULL CHECK(penalty BETWEEN 6 AND 15));
+CREATE TABLE IF NOT EXISTS treasure_rounds(user_id INTEGER PRIMARY KEY REFERENCES users(id),round_id TEXT NOT NULL,chests TEXT NOT NULL,opened TEXT NOT NULL,attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 7),found INTEGER NOT NULL CHECK(found BETWEEN 0 AND 5),finished INTEGER NOT NULL CHECK(finished IN (0,1)));`);
 db.prepare('INSERT OR IGNORE INTO settings VALUES(?,?)').run('registration_secret',crypto.randomBytes(32).toString('hex'));
 const registrationSecret=db.prepare('SELECT value FROM settings WHERE key=?').get('registration_secret').value;
 const fingerprint=(type,value)=>crypto.createHmac('sha256',registrationSecret).update(type+':'+value).digest('hex');
@@ -115,6 +116,16 @@ function upgradePreview(uid,items){
  const coinChances={};for(let base=3;base<=75;base++)coinChances[base]=base*(100-q.penalty)/100;
  return {token:q.token,chances,coinChances};
 }
+const TREASURE_COST=30,TREASURE_REWARD=15,TREASURE_SIZE=64,TREASURE_CHESTS=5,TREASURE_ATTEMPTS=7;
+function treasureRow(uid){return db.prepare('SELECT * FROM treasure_rounds WHERE user_id=?').get(uid)}
+function treasurePublic(row){
+ if(!row)return null;
+ const opened=JSON.parse(row.opened);
+ return {id:row.round_id,attempts:row.attempts,found:row.found,earned:row.found*TREASURE_REWARD,finished:!!row.finished,opened,...(row.finished?{remainingChests:JSON.parse(row.chests)}:{})};
+}
+function pickCells(pool,count){
+ const chosen=[];for(let i=0;i<count;i++){const ix=crypto.randomInt(pool.length);chosen.push(pool.splice(ix,1)[0])}return chosen;
+}
 function tx(fn){db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
 const lifetime=7*86400000;
 const cookieName=prod?'__Host-fg':'fg';
@@ -150,6 +161,7 @@ const tok=session(req), uid=tok?db.prepare('SELECT user_id FROM sessions WHERE t
 if(req.method==='GET'){
 if(url==='/api/me'){device(req,res);return send(res,200,{user:uid?getUser(uid):null});}
 if(url==='/api/catalog')return send(res,200,{catalog,cases:cases.map(b=>({...b,odds:odds(weighted(b))})),welcomeOdds:odds(welcomeRewards)});
+if(url==='/api/treasure'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,{round:treasurePublic(treasureRow(uid))});}
 if(url==='/api/inventory'){if(!uid)throw fail(401,'Сначала войди.');const items=inventory(uid);return send(res,200,{items,upgrade:upgradePreview(uid,items),history:db.prepare('SELECT action,detail,created_at FROM history WHERE user_id=? ORDER BY id DESC LIMIT 15').all(uid),requests:db.prepare('SELECT id,items,anarchy,created_at FROM requests WHERE user_id=? ORDER BY id DESC LIMIT 20').all(uid)});}
 throw fail(404,'Не найдено.');}
 if(req.method!=='POST')throw fail(405,'Метод недоступен.');
@@ -171,6 +183,34 @@ const hash=await hashPassword(password);let id;try{id=tx(()=>{checkLimit();const
 const u=db.prepare('SELECT id,hash FROM users WHERE nick=?').get(nick);if(!(await verify(password,u?.hash||dummyHash))||!u)throw fail(401,'Неверный ник или пароль.');login(res,u.id,tok);return send(res,200,{user:getUser(u.id)});
 }
 if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('user:'+uid,40,60000);
+if(url==='/api/treasure/start'){
+ const round=tx(()=>{
+  const old=treasureRow(uid);if(old&&!old.finished)throw fail(409,'Сначала закончи текущий раунд.');
+  if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(TREASURE_COST,uid,TREASURE_COST).changes)throw fail(400,'Недостаточно FunCoin.');
+  const id=crypto.randomBytes(16).toString('hex'),chests=pickCells(Array.from({length:TREASURE_SIZE},(_,i)=>i),TREASURE_CHESTS);
+  db.prepare('INSERT INTO treasure_rounds VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET round_id=excluded.round_id,chests=excluded.chests,opened=excluded.opened,attempts=excluded.attempts,found=excluded.found,finished=excluded.finished').run(uid,id,JSON.stringify(chests),'[]',TREASURE_ATTEMPTS,0,0);
+  log(uid,'Поиск сундуков','Начало раунда: -30 FC');return treasurePublic(treasureRow(uid));
+ });return send(res,200,{round,user:getUser(uid)});
+}
+if(url==='/api/treasure/open'){
+ const cell=data.cell;if(!Number.isSafeInteger(cell)||cell<0||cell>=TREASURE_SIZE)throw fail(400,'Некорректная клетка.');
+ const result=tx(()=>{
+  const row=treasureRow(uid);if(!row||row.finished||typeof data.roundId!=='string'||row.round_id!==data.roundId)throw fail(409,'Раунд изменился или завершён.');
+  const opened=JSON.parse(row.opened),chests=JSON.parse(row.chests);
+  if(opened.some(x=>x.cell===cell))throw fail(409,'Эта клетка уже открыта.');
+  const hit=chests.includes(cell),found=row.found+Number(hit),attempts=row.attempts-Number(!hit),finished=found===TREASURE_CHESTS||attempts===0;
+  opened.push({cell,kind:hit?'chest':'bomb'});
+  const remaining=chests.filter(x=>x!==cell);
+  if(hit)db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(TREASURE_REWARD,uid);
+  // Resolve the chosen cell against its previously stored location first. Move only unopened chests afterwards.
+  const clicked=new Set(opened.map(x=>x.cell)),hidden=new Set(remaining);
+  const bombs=Array.from({length:TREASURE_SIZE},(_,i)=>i).filter(i=>!clicked.has(i)&&!hidden.has(i));
+  const nextChests=finished?remaining:pickCells(bombs,remaining.length);
+  db.prepare('UPDATE treasure_rounds SET chests=?,opened=?,attempts=?,found=?,finished=? WHERE user_id=?').run(JSON.stringify(nextChests),JSON.stringify(opened),attempts,found,Number(finished),uid);
+  if(finished)log(uid,'Поиск сундуков','Сундуки: '+found+'/5 · Награда '+found*TREASURE_REWARD+' FC · Итог '+(found*TREASURE_REWARD-TREASURE_COST)+' FC');
+  return {round:treasurePublic(treasureRow(uid)),hit};
+ });return send(res,200,{...result,user:getUser(uid)});
+}
 if(url==='/api/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(tok);cookie(res,'',0);return send(res,200,{ok:true});}
 if(url==='/api/profile'){const a=text(data.anarchy);if(!validAnarchy(a))throw fail(400,'Укажи анархию (2–40 символов).');db.prepare('UPDATE users SET anarchy=? WHERE id=?').run(a,uid);return send(res,200,{user:getUser(uid)});}
 if(url==='/api/welcome'){const item=tx(()=>{const now=Date.now();if(!db.prepare('UPDATE users SET welcome_used=1,welcome_next_at=? WHERE id=? AND welcome_next_at<=?').run(now+WELCOME_INTERVAL,uid,now).changes)throw fail(400,'Бесплатный сундук пока недоступен.');const x=pick(welcomeRewards);for(let i=0;i<x.quantity;i++)addItem(uid,itemById('golden_apple'));log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}

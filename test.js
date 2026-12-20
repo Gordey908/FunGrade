@@ -132,6 +132,29 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  assert.equal((await call('/api/upgrade',loss3Payload)).status,409);
  const win=await call('/api/upgrade',{mode:'coins',amount:10,targetId:'hydra_sphere',quote:await quote()});assert.equal(win.data.success,true);assert.equal(win.data.bonusCount,0);assert.equal(win.data.user.loss_remainder,10);
  const bonusItems=(await call('/api/inventory')).data.items;assert.equal(bonusItems.filter(x=>x.item_id==='beast_sphere').length,3);
+ assert.equal((await call('/api/treasure')).data.round,null);
+ assert.equal((await call('/api/treasure/start',{})).status,400);
+ const gameDb=new DatabaseSync(path.join(dir,'fungrade-v2.sqlite'));
+ gameDb.prepare('UPDATE users SET coins=100 WHERE id=?').run(player2.id);
+ const game=()=>gameDb.prepare('SELECT * FROM treasure_rounds WHERE user_id=?').get(player2.id);
+ const start=await call('/api/treasure/start',{});assert.equal(start.status,200);assert.equal(start.data.user.coins,70);
+ const firstRound=start.data.round;assert.equal(firstRound.attempts,7);assert.equal(firstRound.found,0);assert.ok(!('chests' in firstRound));assert.ok(!('remainingChests' in firstRound));
+ assert.equal(new Set(JSON.parse(game().chests)).size,5);
+ assert.equal((await call('/api/treasure/start',{})).status,409);
+ const hitCell=JSON.parse(game().chests)[0],oldChests=JSON.parse(game().chests);
+ const hit=await call('/api/treasure/open',{roundId:firstRound.id,cell:hitCell});assert.equal(hit.status,200);assert.equal(hit.data.hit,true);assert.equal(hit.data.user.coins,85);assert.equal(hit.data.round.attempts,7);assert.equal(hit.data.round.found,1);
+ assert.ok(JSON.parse(game().chests).every(x=>!oldChests.includes(x)));assert.deepEqual((await call('/api/treasure')).data.round,hit.data.round);
+ assert.equal((await call('/api/treasure/open',{roundId:firstRound.id,cell:hitCell})).status,409);
+ assert.equal((await call('/api/treasure/open',{roundId:'wrong',cell:0})).status,409);
+ for(let i=0;i<7;i++){
+  const row=game(),closed=new Set([...JSON.parse(row.chests),...JSON.parse(row.opened).map(x=>x.cell)]);
+  const bomb=Array.from({length:64},(_,i)=>i).find(x=>!closed.has(x));
+  const miss=await call('/api/treasure/open',{roundId:firstRound.id,cell:bomb});assert.equal(miss.status,200);assert.equal(miss.data.hit,false);assert.equal(miss.data.round.attempts,6-i);assert.equal(miss.data.user.coins,85);
+ }
+ assert.equal((await call('/api/treasure')).data.round.finished,true);
+ const second=await call('/api/treasure/start',{});assert.equal(second.status,200);assert.equal(second.data.user.coins,55);
+ for(let i=0;i<5;i++){const cell=JSON.parse(game().chests)[0];const result=await call('/api/treasure/open',{roundId:second.data.round.id,cell});assert.equal(result.status,200);assert.equal(result.data.hit,true);assert.equal(result.data.round.found,i+1);assert.equal(result.data.round.attempts,7);assert.equal(result.data.user.coins,55+15*(i+1));}
+ assert.equal((await call('/api/treasure')).data.round.finished,true);gameDb.close();
  }finally{child.kill();await new Promise(r=>child.once('exit',r));fs.rmSync(dir,{recursive:true,force:true})}
 });
 
