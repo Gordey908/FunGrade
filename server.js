@@ -158,6 +158,17 @@ res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; 
 try{
 const url=new URL(req.url,'http://localhost').pathname;
 if(req.method==='GET'&&assets[url]){const [file,mime]=assets[url];res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-cache'});return res.end(fs.readFileSync(path.join(__dirname,'public',file)));}
+if(req.method==='GET'&&(url==='/admin'||url==='/admin/')){
+ const auth=session(req),id=auth?db.prepare('SELECT user_id FROM sessions WHERE token=? AND expires>?').get(auth,Date.now())?.user_id:null;
+ if(!id){res.writeHead(303,{'Location':'/?admin=1','Cache-Control':'no-store'});return res.end();}
+ if(!getUser(id)?.admin){
+  res.writeHead(403,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+  return res.end('<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FunGrade — Нет доступа</title><link rel="stylesheet" href="/style.css"></head><body><main><section class="section"><div class="panel"><h1>Нет доступа</h1><p>Админ-панель доступна только владельцу.</p><a class="btn primary" href="/">Вернуться в FunGrade</a></div></section></main></body></html>');
+ }
+ if(url==='/admin/'){res.writeHead(303,{'Location':'/admin','Cache-Control':'no-store'});return res.end();}
+ const html=fs.readFileSync(path.join(__dirname,'public','index.html'),'utf8').replace('<body>','<body class="admin-view">').replace('<title>FunGrade — Minecraft Upgrade</title>','<title>FunGrade — Панель владельца</title>');
+ res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});return res.end(html);
+}
 if(!url.startsWith('/api/'))throw fail(404,'Страница не найдена.');
 if(url==='/api/telegram/stars'){if(req.method!=='POST'||!stars.verify(req.headers['x-telegram-bot-api-secret-token']))throw fail(403,'Нет доступа.');await stars.update(await body(req));return send(res,200,{ok:true});}
 const tok=session(req), uid=tok?db.prepare('SELECT user_id FROM sessions WHERE token=? AND expires>?').get(tok,Date.now())?.user_id:null;

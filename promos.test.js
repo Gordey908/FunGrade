@@ -31,17 +31,20 @@ test('HTTP permissions: late registration, admin key, concurrent activation',asy
  const child=spawn(process.execPath,['server.js'],{env:{...process.env,NODE_ENV:'test',PORT:'0',DATA_DIR:dir,ADMIN_NICK:'Owner_1',ADMIN_PASSWORD:ownerPassword,ADMIN_KEY:key,TELEGRAM_STARS_ENABLED:'0'},stdio:['ignore','pipe','inherit']});
  try{
  const port=await new Promise((resolve,reject)=>{const t=setTimeout(()=>reject(Error('startup timeout')),6000);child.stdout.on('data',x=>{let m=String(x).match(/listening on (\d+)/);if(m){clearTimeout(t);resolve(m[1])}});child.on('exit',()=>{clearTimeout(t);reject(Error('server exited'))})});
- const client=()=>{const jar=new Map();return async(url,body)=>{const response=await fetch('http://localhost:'+port+url,{method:body===undefined?'GET':'POST',headers:{Cookie:[...jar].map(([k,v])=>k+'='+v).join('; '),'Content-Type':'application/json','X-FunGrade':'1'},body:body===undefined?undefined:JSON.stringify(body)});for(const c of response.headers.getSetCookie()){const [k,v]=c.split(';')[0].split('=');if(v)jar.set(k,v);else jar.delete(k)}return {status:response.status,data:await response.json()}}};
+ const client=()=>{const jar=new Map();return async(url,body)=>{const response=await fetch('http://localhost:'+port+url,{method:body===undefined?'GET':'POST',redirect:'manual',headers:{Cookie:[...jar].map(([k,v])=>k+'='+v).join('; '),'Content-Type':'application/json','X-FunGrade':'1'},body:body===undefined?undefined:JSON.stringify(body)});for(const c of response.headers.getSetCookie()){const [k,v]=c.split(';')[0].split('=');if(v)jar.set(k,v);else jar.delete(k)}return {status:response.status,location:response.headers.get('location'),data:url.startsWith('/admin')?await response.text():await response.json()}}};
  const owner=client(),helper=client(),player=client(),anonymous=client();
  assert.equal((await anonymous('/api/promos/redeem',{code:'TESTCODE'})).status,401);
+ const redirected=await anonymous('/admin');assert.equal(redirected.status,303);assert.equal(redirected.location,'/?admin=1');
  assert.equal((await helper('/api/register',{nick:'VH4KA1',password:'helper-test-password',anarchy:'Анархия 1'})).data.user.promoHelper,false);
  assert.equal((await helper('/api/promos/create',{code:'TESTCODE'})).status,403);
  assert.equal((await player('/api/register',{nick:'Player_1',password:'player-test-password',anarchy:'Анархия 1'})).status,201);
  assert.equal((await owner('/api/login',{nick:'Owner_1',password:ownerPassword})).status,200);
+ const adminPage=await owner('/admin');assert.equal(adminPage.status,200);assert.match(adminPage.data,/<body class="admin-view">/);assert.match(adminPage.data,/id="adminUsers"/);
+ const forbidden=await player('/admin');assert.equal(forbidden.status,403);assert.doesNotMatch(forbidden.data,/id="adminUsers"/);
  assert.equal((await owner('/api/admin/promo-helper',{enabled:true,key:'wrong'})).status,403);
  assert.equal((await helper('/api/admin/promo-helper',{enabled:true,key})).status,403);
  assert.equal((await owner('/api/admin/promo-helper',{enabled:true,key})).status,200);
- let h=(await helper('/api/me')).data.user;assert.equal(h.promoHelper,true);assert.equal(h.admin,false);
+ let h=(await helper('/api/me')).data.user;assert.equal(h.promoHelper,true);assert.equal(h.admin,false);assert.equal((await helper('/admin')).status,403);
  assert.equal((await helper('/api/promos/create',{code:'TESTCODE'})).status,200);
  assert.equal((await helper('/api/promos/create',{code:'OTHER'})).status,409);
  assert.equal((await helper('/api/promos/redeem',{code:'TESTCODE'})).status,403);
@@ -66,5 +69,6 @@ test('HTTP permissions: late registration, admin key, concurrent activation',asy
 
  assert.equal((await owner('/api/admin/promo-helper',{enabled:false,key})).status,200);
  assert.equal((await helper('/api/me')).data.user.promoHelper,false);
+ await owner('/api/logout',{});assert.equal((await owner('/admin')).status,303);
  }finally{child.kill();fs.rmSync(dir,{recursive:true,force:true})}
 });
