@@ -150,7 +150,7 @@ async function body(req){if(!/^application\/json(?:;|$)/i.test(req.headers['cont
 function text(x){return typeof x==='string'?x.trim():'';}
 function validAnarchy(x){return x.length>=2&&x.length<=40&&!/[\x00-\x1f]/.test(x);}
 const dummyHash='00000000000000000000000000000000:'+ '0'.repeat(128);
-const assets={'/':['index.html','text/html; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8']};
+const assets={'/':['index.html','text/html; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/chest-silver.webp':['chest-silver.webp','image/webp'],'/chest-teal.webp':['chest-teal.webp','image/webp'],'/chest-gold.webp':['chest-gold.webp','image/webp']};
 const stars=require('./stars')({db,catalog,tx,log,fail,origin});
 const server=http.createServer(async(req,res)=>{
 res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');if(prod)res.setHeader('Strict-Transport-Security','max-age=31536000');

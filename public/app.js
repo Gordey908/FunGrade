@@ -27,9 +27,9 @@ function makeReel(entries,winner,rand=Math.random){
 function showCaseDrop(item){const drop=$('#caseDrop');drop.replaceChildren(node('span',item.icon,'drop-icon'),node('div','Выпало: '+item.name+' · '+item.value+' FC','drop-name'));drop.classList.remove('hidden')}
 function animateCase(name,entries,winner,tier=0){
  const dialog=$('#caseRoulette'),track=$('#rouletteTrack'),windowEl=$('#rouletteWindow'),button=$('#rouletteButton'),status=$('#rouletteStatus');
- const stage=$('#chestStage'),chest=$('#openingChest'),lid=$('#openingLid');
+ const stage=$('#chestStage'),chest=$('#openingChest');
  $('#rouletteTitle').textContent=name;status.textContent='Сундук вращается…';status.classList.remove('revealed');
- stage.dataset.tier=String(tier);stage.classList.remove('is-open');stage.hidden=false;windowEl.hidden=true;
+ stage.dataset.tier=String(tier);stage.classList.remove('is-open');stage.hidden=false;windowEl.hidden=true;chest.className='chest-render opening-render '+chestSkin(tier);setChestFrame(chest,0);
  track.replaceChildren();track.style.transform='none';
  const {items,winnerIndex}=makeReel(entries,winner);
  for(const item of items){
@@ -41,8 +41,8 @@ function animateCase(name,entries,winner,tier=0){
  dialog.showModal();button.textContent='Пропустить анимацию';button.focus();
  const offset=()=>windowEl.clientWidth/2-(winningCard.offsetLeft+winningCard.offsetWidth/2);
  return new Promise(resolve=>{
-  let active=[],done=false;
-  const stop=()=>{for(const anim of active)anim.cancel();active=[]};
+  let active=[],done=false,frameRequest=0,finishFrames=null;
+  const stop=()=>{for(const anim of active)anim.cancel();active=[];if(frameRequest)cancelAnimationFrame(frameRequest);if(finishFrames){const end=finishFrames;finishFrames=null;end()}};
   const realign=()=>{if(done&&!windowEl.hidden)track.style.transform='translateX('+offset()+'px)'};
   const cleanup=()=>{window.removeEventListener('resize',realign);dialog.removeEventListener('close',closed)};
   const showReel=()=>{stage.hidden=true;windowEl.hidden=false};
@@ -54,12 +54,24 @@ function animateCase(name,entries,winner,tier=0){
   button.onclick=finish;dialog.oncancel=e=>{e.preventDefault();finish()};
   if(window.matchMedia('(prefers-reduced-motion: reduce)').matches||typeof track.animate!=='function'){finish();return}
   const play=(el,frames,options)=>{const anim=el.animate(frames,{fill:'forwards',...options});active.push(anim);return anim.finished};
+  const spinFrames=(first,last,duration)=>new Promise(resolve=>{
+   finishFrames=resolve;let start=null;
+   const tick=now=>{
+    if(done)return;
+    if(start===null)start=now;
+    const progress=Math.min(1,(now-start)/duration);
+    setChestFrame(chest,first+Math.min(last-first,Math.floor(progress*(last-first+1))));
+    if(progress<1){frameRequest=requestAnimationFrame(tick);return}
+    frameRequest=0;finishFrames=null;resolve();
+   };
+   frameRequest=requestAnimationFrame(tick);
+  });
   (async()=>{
    try{
-    await play(chest,[{transform:'rotateX(-22deg) rotateY(-35deg)'},{transform:'rotateX(-16deg) rotateY(145deg)'},{transform:'rotateX(-22deg) rotateY(325deg)'}],{duration:1100,easing:'cubic-bezier(.35,.05,.25,1)'});
+    await spinFrames(0,23,1100);
     if(done)return;
-    status.textContent='Сундук открывается…';stage.classList.add('is-open');
-    await play(lid,[{transform:'translateZ(-43px) rotateX(0deg)'},{transform:'translateZ(-43px) rotateX(105deg)'}],{duration:620,easing:'cubic-bezier(.22,.8,.3,1)'});
+    setChestFrame(chest,0);status.textContent='Сундук открывается…';stage.classList.add('is-open');
+    await spinFrames(24,32,650);
     if(done)return;
     showReel();status.textContent='Рулетка предметов…';
     await play(track,[{transform:'translateX(0px)'},{transform:'translateX('+offset()+'px)'}],{duration:2350,easing:'cubic-bezier(.13,.72,.13,1)'});
@@ -68,11 +80,13 @@ function animateCase(name,entries,winner,tier=0){
   })();
  });
 }
+function chestSkin(tier){return tier===1?'chest-teal':tier===2||tier==='free'?'chest-gold':'chest-silver'}
+function setChestFrame(el,frame){el.style.backgroundPosition=(frame%6*20)+'% '+(Math.floor(frame/6)*20)+'%'}
 function renderCases(){
  const grid=$('#caseGrid');grid.replaceChildren();
  cases.forEach((c,i)=>{
   const card=node('article',null,'case-card tier-'+i);
-  const art=node('div',null,'case-icon');const crate=node('div',null,'case-crate');crate.append(node('span',null,'crate-top'),node('span',null,'crate-front'),node('span',null,'crate-side'),node('span',null,'crate-latch'),node('span','FG','crate-emblem'));art.append(crate);
+  const art=node('div',null,'case-icon');const crate=node('div',null,'chest-render card-render '+chestSkin(i));crate.setAttribute('aria-hidden','true');art.append(crate);
   card.append(art,node('h3',c.name),node('p',c.desc),node('div','🪙 '+c.price+' FC','price'));
   const details=node('details');details.append(node('summary','Предметы и шансы'));const odds=node('div',null,'odds');fillOdds(odds,c.odds);details.append(odds);card.append(details);
   const button=node('button','Открыть кейс','btn primary case-open');

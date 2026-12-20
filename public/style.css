@@ -145,3 +145,19 @@ header{background:#0c1020ee}.primary{background:linear-gradient(125deg,#5269e7,#
 .opening-lid-edge{position:absolute;width:136px;height:16px;top:-13px;left:0;transform:translateZ(86px);border:3px solid #202536;border-radius:3px;background:linear-gradient(var(--crate-light),var(--crate-dark))}
 @media(max-width:480px){.chest-stage{height:195px}.opening-chest{margin-top:20px}.chest-shadow{top:calc(50% + 60px)}}
 @media(prefers-reduced-motion:reduce){.chest-halo{transition:none}}
+
+/* Rounded, bevelled treasure chest rendered from a watertight 3D model.
+   Each atlas contains 33 frames, with consistent camera/light and transparent edges. */
+.chest-render{display:block;aspect-ratio:1;width:200px;max-width:100%;background-position:0 0;background-size:600% 600%;background-repeat:no-repeat;flex:none;pointer-events:none}
+.chest-silver{background-image:url('/chest-silver.webp')}
+.chest-teal{background-image:url('/chest-teal.webp')}
+.chest-gold{background-image:url('/chest-gold.webp')}
+.card-render{width:196px;position:relative;z-index:1;transition:transform .25s ease}
+.hero-render{position:absolute;width:min(320px,90%);z-index:1}
+.welcome-render{width:112px;max-width:100%}
+.opening-render{width:218px;position:relative;z-index:1;filter:none}
+.chest-stage{height:230px}
+.chest-stage .chest-shadow{top:calc(50% + 74px)}
+@media(hover:hover) and (prefers-reduced-motion:no-preference){.case-card:hover .card-render{transform:translateY(-4px) scale(1.025)}}
+@media(max-width:700px){.card-render{width:175px}.hero-render{width:235px}}
+@media(max-width:480px){.chest-stage{height:208px}.opening-render{width:198px}.chest-stage .chest-shadow{top:calc(50% + 65px)}}
