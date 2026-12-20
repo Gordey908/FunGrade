@@ -1,0 +1,34 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite'),createStars=require('./stars');
+test('Stars checkout, verified receipts, isolated collection, refunds',async()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec('PRAGMA foreign_keys=ON;CREATE TABLE users(id INTEGER PRIMARY KEY,coins INTEGER);INSERT INTO users VALUES(1,100),(2,200);CREATE TABLE inventory(id INTEGER PRIMARY KEY,user_id INTEGER);');
+ const calls=[],history=[],catalog=[{id:'beast',name:'Сфера Бестии',icon:'🟢',value:5}];let refundOk=true;
+ const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{let r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}};
+ const shop=createStars({db,catalog,tx,log:(...x)=>history.push(x),fail:(status,message)=>Object.assign(Error(message),{status}),origin:'https://example.com',config:{enabled:true,token:'fake-test-token',secret:'test-secret-abcdefghijklmnopqrstuvwxyz',username:'test_bot'},callApi:async(method,args)=>{
+ calls.push({method,args});if(method==='getMe')return {username:'test_bot'};if(method==='getWebhookInfo')return {url:''};if(method==='setWebhook')return true;if(method==='createInvoiceLink')return 'https://t.me/$test_invoice';if(method==='answerPreCheckoutQuery')return true;if(method==='refundStarPayment'){if(!refundOk)throw Error('test failure');return true}return true;
+ }});
+ await assert.rejects(shop.create(1,'beast'),e=>e.status===503);
+ assert.equal(await shop.configure(),true);assert.equal(shop.available(),true);
+ assert.equal(shop.verify('wrong'),false);assert.equal(shop.verify('test-secret-abcdefghijklmnopqrstuvwxyz'),true);
+ assert.equal(shop.offers()[0].stars,10);
+ const purchase=await shop.create(1,'beast'),id=purchase.order.id;
+ assert.equal(purchase.url,'https://t.me/$test_invoice');assert.equal(purchase.order.stars,10);assert.equal(shop.list(2).length,0);
+ const invoice=calls.find(x=>x.method==='createInvoiceLink').args;assert.equal(invoice.currency,'XTR');assert.equal(invoice.prices[0].amount,10);
+ const query={id:'q',from:{id:123},invoice_payload:id,currency:'XTR',total_amount:10};
+ await shop.update({pre_checkout_query:{...query,total_amount:11}});assert.equal(calls.at(-1).args.ok,false);
+ await shop.update({pre_checkout_query:query});assert.equal(calls.at(-1).args.ok,true);
+ await shop.update({pre_checkout_query:{...query,id:'another',from:{id:456}}});assert.equal(calls.at(-1).args.ok,false);
+ const payment={currency:'XTR',total_amount:10,invoice_payload:id,telegram_payment_charge_id:'charge-1'};
+ await shop.update({message:{from:{id:123},successful_payment:payment}});
+ await shop.update({message:{from:{id:123},successful_payment:payment}});
+ assert.equal(shop.list(1)[0].status,'paid');assert.equal(history.filter(x=>x[1]==='Коллекция Stars').length,1);
+ assert.equal(db.prepare('SELECT coins FROM users WHERE id=1').get().coins,100);assert.equal(db.prepare('SELECT COUNT(*) n FROM inventory').get().n,0);
+ await assert.rejects(shop.revoke(2,2,id,'wrong player'),e=>e.status===409);
+ await assert.rejects(shop.revoke(2,1,id,''),e=>e.status===400);
+ refundOk=false;await assert.rejects(shop.revoke(2,1,id,'test refund'),e=>e.status===503);assert.equal(shop.list(1)[0].status,'refunding');
+ refundOk=true;await shop.revoke(2,1,id,'test refund');assert.equal(shop.list(1)[0].status,'refunded');assert.equal(calls.at(-1).args.telegram_payment_charge_id,'charge-1');
+ await assert.rejects(shop.revoke(2,1,id,'repeat'),e=>e.status===409);
+ assert.equal(history.filter(x=>x[1]==='Возврат Stars').length,1);
+ db.close();
+});

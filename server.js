@@ -151,16 +151,19 @@ function text(x){return typeof x==='string'?x.trim():'';}
 function validAnarchy(x){return x.length>=2&&x.length<=40&&!/[\x00-\x1f]/.test(x);}
 const dummyHash='00000000000000000000000000000000:'+ '0'.repeat(128);
 const assets={'/':['index.html','text/html; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8']};
+const stars=require('./stars')({db,catalog,tx,log,fail,origin});
 const server=http.createServer(async(req,res)=>{
 res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');if(prod)res.setHeader('Strict-Transport-Security','max-age=31536000');
 try{
 const url=new URL(req.url,'http://localhost').pathname;
 if(req.method==='GET'&&assets[url]){const [file,mime]=assets[url];res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-cache'});return res.end(fs.readFileSync(path.join(__dirname,'public',file)));}
 if(!url.startsWith('/api/'))throw fail(404,'Страница не найдена.');
+if(url==='/api/telegram/stars'){if(req.method!=='POST'||!stars.verify(req.headers['x-telegram-bot-api-secret-token']))throw fail(403,'Нет доступа.');await stars.update(await body(req));return send(res,200,{ok:true});}
 const tok=session(req), uid=tok?db.prepare('SELECT user_id FROM sessions WHERE token=? AND expires>?').get(tok,Date.now())?.user_id:null;
 if(req.method==='GET'){
 if(url==='/api/me'){device(req,res);return send(res,200,{user:uid?getUser(uid):null});}
 if(url==='/api/catalog')return send(res,200,{catalog,cases:cases.map(b=>({...b,odds:odds(weighted(b))})),welcomeOdds:odds(welcomeRewards)});
+if(url==='/api/collectibles'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,{available:stars.available(),offers:stars.offers(),items:stars.list(uid)});}
 if(url==='/api/treasure'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,{round:treasurePublic(treasureRow(uid))});}
 if(url==='/api/inventory'){if(!uid)throw fail(401,'Сначала войди.');const items=inventory(uid);return send(res,200,{items,upgrade:upgradePreview(uid,items),history:db.prepare('SELECT action,detail,created_at FROM history WHERE user_id=? ORDER BY id DESC LIMIT 15').all(uid),requests:db.prepare('SELECT id,items,anarchy,created_at FROM requests WHERE user_id=? ORDER BY id DESC LIMIT 20').all(uid)});}
 throw fail(404,'Не найдено.');}
@@ -183,6 +186,7 @@ const hash=await hashPassword(password);let id;try{id=tx(()=>{checkLimit();const
 const u=db.prepare('SELECT id,hash FROM users WHERE nick=?').get(nick);if(!(await verify(password,u?.hash||dummyHash))||!u)throw fail(401,'Неверный ник или пароль.');login(res,u.id,tok);return send(res,200,{user:getUser(u.id)});
 }
 if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('user:'+uid,40,60000);
+if(url==='/api/collectibles/order'){limit('orders:'+uid,5,60000);return send(res,200,await stars.create(uid,data.itemId));}
 if(url==='/api/treasure/start'){
  const round=tx(()=>{
   const old=treasureRow(uid);if(old&&!old.finished)throw fail(409,'Сначала закончи текущий раунд.');
@@ -214,13 +218,14 @@ if(url==='/api/treasure/open'){
 if(url==='/api/logout'){db.prepare('DELETE FROM sessions WHERE token=?').run(tok);cookie(res,'',0);return send(res,200,{ok:true});}
 if(url==='/api/profile'){const a=text(data.anarchy);if(!validAnarchy(a))throw fail(400,'Укажи анархию (2–40 символов).');db.prepare('UPDATE users SET anarchy=? WHERE id=?').run(a,uid);return send(res,200,{user:getUser(uid)});}
 if(url==='/api/welcome'){const item=tx(()=>{const now=Date.now();if(!db.prepare('UPDATE users SET welcome_used=1,welcome_next_at=? WHERE id=? AND welcome_next_at<=?').run(now+WELCOME_INTERVAL,uid,now).changes)throw fail(400,'Бесплатный сундук пока недоступен.');const x=pick(welcomeRewards);for(let i=0;i<x.quantity;i++)addItem(uid,itemById('golden_apple'));log(uid,'Бесплатный сундук',x.name);return x;});return send(res,200,{user:getUser(uid),item});}
-if(url==='/api/admin/inventory'||url==='/api/admin/remove-items'){
+if(url==='/api/admin/inventory'||url==='/api/admin/remove-items'||url==='/api/admin/refund-collectible'){
  limit('admin:'+uid,10,60000);
  const key=typeof data.key==='string'?data.key:'',u=getUser(uid);
  if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');
  const nick=text(data.nick);if(!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи Minecraft ник.');
  const target=db.prepare('SELECT id,nick FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');
- if(url==='/api/admin/inventory')return send(res,200,{nick:target.nick,items:inventory(target.id)});
+ if(url==='/api/admin/inventory')return send(res,200,{nick:target.nick,items:inventory(target.id),collectibles:stars.list(target.id,true)});
+ if(url==='/api/admin/refund-collectible'){const collectibles=await stars.revoke(uid,target.id,String(data.orderId||''),text(data.reason));return send(res,200,{ok:true,nick:target.nick,items:inventory(target.id),collectibles});}
  const raw=Array.isArray(data.inventoryIds)?data.inventoryIds:[],ids=[...new Set(raw)];
  if(!ids.length||ids.length>100||ids.some(x=>!Number.isSafeInteger(x)||x<1))throw fail(400,'Выбери от 1 до 100 предметов.');
  const reason=text(data.reason);if(reason.length>200)throw fail(400,'Причина: не более 200 символов.');
@@ -232,7 +237,7 @@ if(url==='/api/admin/inventory'||url==='/api/admin/remove-items'){
   log(target.id,'Удаление владельцем',detail);log(uid,'Админ-удаление',target.nick+': '+detail);
   return items.length;
  });
- return send(res,200,{ok:true,nick:target.nick,removed,items:inventory(target.id)});
+ return send(res,200,{ok:true,nick:target.nick,removed,items:inventory(target.id),collectibles:stars.list(target.id,true)});
 }
 if(url==='/api/admin/grant'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';const u=getUser(uid);if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');const amount=Number(data.amount),nick=text(data.nick);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000||!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи ник и целое число от 1 до 1000000.');const target=db.prepare('SELECT id FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');tx(()=>{db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(amount,target.id);log(target.id,'Начисление владельцем','+'+amount+' FC');log(uid,'Админ-начисление',nick+': +'+amount+' FC');});return send(res,200,{ok:true,coins:getUser(target.id).coins});}
 if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(weighted(box));addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
@@ -282,7 +287,7 @@ async function start(){
    db.prepare('INSERT INTO users(nick,hash,anarchy,owner) VALUES(?,?,?,1)').run(process.env.ADMIN_NICK,hash,'Не указана');
   }
  }
- server.listen(Number(process.env.PORT??3000),()=>console.log('FunGrade listening on '+server.address().port));
+ server.listen(Number(process.env.PORT??3000),()=>{console.log('FunGrade listening on '+server.address().port);if(process.env.TELEGRAM_STARS_ENABLED==='1'){stars.configure();setInterval(()=>{if(!stars.available())stars.configure()},60000).unref();}});
 }
 start().catch(e=>{console.error(e.message);process.exit(1)});
 

@@ -14,6 +14,8 @@ test('account, case, inventory, demo request, isolation, session',async()=>{
  const base='http://localhost:'+port; let jar=new Map();const cookies=()=>[...jar].map(([k,v])=>k+'='+v).join('; ');
  const call=async(url,body,override={})=>{const res=await fetch(base+url,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-FunGrade':'1',Cookie:cookies(),...override},body:body===undefined?undefined:JSON.stringify(body)});for(const c of res.headers.getSetCookie()){const [k,v]=c.split(';')[0].split('=');if(v)jar.set(k,v);else jar.delete(k);}return {status:res.status,data:await res.json()}};
  const html=await fetch(base+'/');assert.equal(html.status,200);assert.match(await html.text(),/id="gameContent" class="hidden"/);await call('/api/me');
+ assert.equal((await call('/api/telegram/stars',{})).status,403);
+ assert.equal((await call('/api/collectibles')).status,401);
  const cat=await call('/api/catalog');assert.equal(cat.data.cases.length,3);assert.deepEqual(cat.data.cases.map(c=>c.price),[10,25,50]);
  assert.ok(!cat.data.catalog.some(x=>x.id==='kom_apple'));
  const prices={golden_apple:1,beast_sphere:5,ares_sphere:10,chaos:7,sleeping_potion:12,netherite_set_z5:16,crusher_sword:32,crusher_mace:37,crusher_talisman:197,punisher_talisman:179,rage_talisman:12,hydra_sphere:14,airdrop:21,chunk_loader_3x3:39,damager:32,spawner_100:57,crusher_set:34,divine_touch:33,crusher_pickaxe:26};
