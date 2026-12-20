@@ -100,7 +100,7 @@ if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='loss_remainde
 const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,welcome_next_at,loss_remainder,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,discountUntil:promos.discountUntil(id),promoHelper:promos.isHelper(id),promoAssigned:owner===1&&promos.hasHelper(),welcome_used:Number(u.welcome_next_at>Date.now()),server_now:Date.now(),admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
-function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_id:item.id,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
+function inventory(id){return db.prepare("SELECT i.id,i.item_id,(g.order_id IS NOT NULL) paid FROM inventory i LEFT JOIN collectible_inventory_grants g ON g.inventory_id=i.id LEFT JOIN collectible_orders o ON o.id=g.order_id WHERE i.user_id=? AND (o.status IS NULL OR o.status='paid') ORDER BY i.id DESC").all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_id:item.id,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
 function upgradeQuote(uid){
  let q=db.prepare('SELECT token,penalty FROM upgrade_quotes WHERE user_id=?').get(uid);
  if(!q){q={token:crypto.randomBytes(16).toString('hex'),penalty:crypto.randomInt(6,16)};db.prepare('INSERT INTO upgrade_quotes VALUES(?,?,?)').run(uid,q.token,q.penalty);}
@@ -264,6 +264,7 @@ if(url==='/api/admin/inventory'||url==='/api/admin/remove-items'||url==='/api/ad
  const removed=tx(()=>{
   const items=inventory(target.id).filter(x=>ids.includes(x.id));
   if(items.length!==ids.length)throw fail(409,'Инвентарь изменился. Найди игрока заново.');
+  if(items.some(x=>x.paid))throw fail(409,'Оплаченный предмет можно отозвать через раздел возврата Stars.');
   for(const id of ids)db.prepare('DELETE FROM inventory WHERE user_id=? AND id=?').run(target.id,id);
   const names=items.map(x=>x.item_name+' (#'+x.id+')').join(', '),detail=names+(reason?' · Причина: '+reason:'');
   log(target.id,'Удаление владельцем',detail);log(uid,'Админ-удаление',target.nick+': '+detail);

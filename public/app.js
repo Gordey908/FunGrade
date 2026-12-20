@@ -115,7 +115,7 @@ function renderCases(){
   card.append(button);grid.append(card);
  });
 }
-function renderInventory(){const list=$('#inventoryList');list.replaceChildren();if(!me||!inventory.length)list.textContent=me?'Инвентарь пуст. Открой первый кейс!':'Войди в аккаунт, чтобы увидеть инвентарь.';else inventory.forEach(x=>{const row=node('div',null,'inv-item');const check=node('input');check.type='checkbox';check.value=x.id;check.className='invcheck';check.setAttribute('aria-label','Выбрать '+x.item_name);check.onchange=updateSelection;const label=node('span');label.append(node('b',x.item_name),node('div',x.rarity,'rarity'));const sell=node('button','Продать','btn ghost sell');sell.onclick=()=>action(async()=>{if(!confirm('Обменять '+x.item_name+' на '+x.value+' FunCoin?'))return;await post('/api/sell',{inventoryId:x.id});await refresh();toast('FunCoin начислены')});row.append(check,node('span',x.icon,'item-icon'),label,node('span',x.value+' FC','meta'),sell);list.append(row)});renderUpgrade();updateSelection()}
+function renderInventory(){const list=$('#inventoryList');list.replaceChildren();if(!me||!inventory.length)list.textContent=me?'Инвентарь пуст. Открой первый кейс!':'Войди в аккаунт, чтобы увидеть инвентарь.';else inventory.forEach(x=>{const row=node('div',null,'inv-item');const check=node('input');check.type='checkbox';check.value=x.id;check.className='invcheck';check.setAttribute('aria-label','Выбрать '+x.item_name);check.onchange=updateSelection;const label=node('span');label.append(node('b',x.item_name),node('div',x.rarity+(x.paid?' · куплено за ⭐':''),'rarity'));const sell=node('button','Продать','btn ghost sell');sell.onclick=()=>action(async()=>{if(!confirm('Обменять '+x.item_name+' на '+x.value+' FunCoin?'))return;await post('/api/sell',{inventoryId:x.id});await refresh();toast('FunCoin начислены')});row.append(check,node('span',x.icon,'item-icon'),label,node('span',x.value+' FC','meta'),sell);list.append(row)});renderUpgrade();updateSelection()}
 function selectedItems(){const ids=new Set([...document.querySelectorAll('.invcheck:checked')].map(x=>Number(x.value)));return inventory.filter(x=>ids.has(x.id))}
 function updateSelection(){
  const items=selectedItems(),total=items.reduce((n,x)=>n+x.value,0);
@@ -202,11 +202,11 @@ $('#treasureStart').onclick=()=>action(async()=>{try{const d=await post('/api/tr
 function renderCollectibles(){
  const grid=$('#collectGrid'),fcGrid=$('#fcGrid'),owned=$('#collectOwned');grid.replaceChildren();fcGrid.replaceChildren();owned.replaceChildren();
  if(!collectData){$('#collectStatus').textContent='Магазин недоступен.';return}
- $('#collectStatus').textContent=collectData.available?'Выбери пакет FC или коллекционный предмет.':'Оплата пока недоступна. Просмотр коллекции доступен.';
+ $('#collectStatus').textContent=collectData.available?'Выбери пакет FC или коллекционный предмет.':'Оплата пока недоступна. История покупок доступна.';
  for(const x of collectData.offers){
   const card=node('article',null,'collect-card');card.append(node('div',x.icon,'collect-art'),node('strong',x.name),node('span',x.stars+' ⭐','collect-price'));
-  const b=node('button','Выбрать','btn ghost');b.disabled=!collectData.available;
-  b.onclick=()=>action(async()=>{const accepted=x.kind==='fc'?confirm('Мне 18 лет или больше. '+x.name+' стоит '+x.stars+' ⭐. FC и выигрыши нельзя вывести или передать, в том числе на Minecraft.'):false;if(x.kind==='fc'&&!accepted)return;const d=await post('/api/collectibles/order',{itemId:x.id,accepted});$('#collectInvoiceText').textContent=x.name+' · '+x.stars+' ⭐. Покупка для аккаунта '+me.nick+'.';$('#collectInvoiceLink').href=d.url;$('#collectInvoice').classList.remove('hidden');$('#collectInvoice').scrollIntoView({block:'center'});await loadCollectibles()});
+  const b=node('button','Выбрать','btn ghost');b.disabled=!collectData.available||x.stars>200;if(x.stars>200)b.textContent='Свыше лимита 200 ⭐';
+  b.onclick=()=>action(async()=>{const accepted=confirm('Мне 18 лет или больше. '+x.name+' стоит '+x.stars+' ⭐. FC и предметы нельзя вывести, передать или обменять обратно на Stars.');if(!accepted)return;const d=await post('/api/collectibles/order',{itemId:x.id,accepted});$('#collectInvoiceText').textContent=x.name+' · '+x.stars+' ⭐. Покупка для аккаунта '+me.nick+'.';$('#collectInvoiceLink').href=d.url;$('#collectInvoice').classList.remove('hidden');$('#collectInvoice').scrollIntoView({block:'center'});await loadCollectibles()});
   card.append(b);(x.kind==='fc'?fcGrid:grid).append(card);
  }
  if(!collectData.items.length)owned.textContent='Покупок пока нет.';
@@ -256,7 +256,7 @@ $('#userListNext').onclick=()=>action(()=>loadUserList((userListState?.page??1)+
 $('#userListClose').onclick=clearUserList;
 $('#userListForm [name=query]').oninput=()=>{userListRequest++;userListState=null;$('#userListBody').classList.add('hidden');$('#userListRows').replaceChildren();$('#userListStatus').textContent='Нажми «Показать список» для поиска.'};
 $('#grantForm').onsubmit=e=>{e.preventDefault();action(async()=>{const data=Object.fromEntries(new FormData(e.target));try{const result=await post('/api/admin/grant',data);$('#grantResult').textContent='Начислено '+data.amount+' FC игроку '+data.nick+'. Баланс: '+result.coins+' FC.';await refresh();toast('Начисление успешно');}finally{e.target.elements.key.value=''}})};
-const collectStatuses={pending:'Ожидает оплаты',approved:'Оплата обрабатывается',paid:'В коллекции',refunding:'Возврат обрабатывается',refunded:'Возвращено'};
+const collectStatuses={pending:'Ожидает оплаты',approved:'Оплата обрабатывается',paid:'Оплачено',refunding:'Возврат обрабатывается',refunded:'Возвращено'};
 function renderAdminCollectibles(d){
  const list=$('#adminCollectibles');list.replaceChildren();
  if(!d.collectibles?.length){list.textContent='Нет оплаченных покупок.';return}
@@ -280,7 +280,7 @@ function updateAdminRemove(){const n=selectedAdminIds().length;$('#adminRemove')
 function renderAdminInventory(d){
  adminInventory=d;$('#adminInventoryResult').classList.remove('hidden');$('#adminTarget').textContent=d.nick+' · '+d.items.length+' шт.';const list=$('#adminItems');list.replaceChildren();
  if(!d.items.length)list.textContent='Инвентарь пуст.';
- for(const x of d.items){const row=node('label',null,'admin-item');const check=node('input');check.type='checkbox';check.value=x.id;check.className='admin-item-check';check.onchange=updateAdminRemove;row.append(check,node('span',x.icon,'item-icon'),node('span',x.item_name),node('b',x.value+' FC'));list.append(row)}
+ for(const x of d.items){const row=node('label',null,'admin-item');const check=node('input');check.type='checkbox';check.value=x.id;check.className='admin-item-check';check.onchange=updateAdminRemove;check.disabled=!!x.paid;row.append(check,node('span',x.icon,'item-icon'),node('span',x.item_name+(x.paid?' · оплачено ⭐':'')),node('b',x.value+' FC'));list.append(row)}
  renderAdminCollectibles(d);updateAdminRemove();
 }
 $('#adminInventoryForm [name=nick]').oninput=clearAdminInventory;

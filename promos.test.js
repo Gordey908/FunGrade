@@ -88,6 +88,19 @@ test('HTTP permissions: late registration, admin key, concurrent activation',asy
  }
  const treasure=await player('/api/treasure/start',{});assert.equal(treasure.status,200);assert.equal(treasure.data.user.coins,18);
  const ordinary=await helper('/api/case/open',{caseId:'starter'});assert.equal(ordinary.status,200);assert.equal(ordinary.data.user.coins,0);
+ // A verified paid item now shares ordinary inventory and bulk sale routes.
+ const paidDb=new DatabaseSync(path.join(dir,'fungrade-v2.sqlite'));
+ const buyer=paidDb.prepare("SELECT id FROM users WHERE nick='Player_1'").get().id;
+ paidDb.prepare("INSERT INTO collectible_orders(id,user_id,item_id,item_name,icon,stars,status,charge_id,created_at,updated_at) VALUES('paid-fixture',?,'golden_apple','Apple','A',2,'paid','charge-fixture',1,1)").run(buyer);
+ const paidId=Number(paidDb.prepare("INSERT INTO inventory(user_id,item_id) VALUES(?,'golden_apple')").run(buyer).lastInsertRowid);
+ paidDb.prepare("INSERT INTO collectible_inventory_grants VALUES('paid-fixture',?)").run(paidId);
+ const normalId=Number(paidDb.prepare("INSERT INTO inventory(user_id,item_id) VALUES(?,'golden_apple')").run(buyer).lastInsertRowid);
+ paidDb.close();
+ const listed=await player('/api/inventory');assert.equal(listed.data.items.find(x=>x.id===paidId).paid,1);
+ const forbiddenRemoval=await owner('/api/admin/remove-items',{key,nick:'Player_1',inventoryIds:[paidId],reason:'test'});assert.equal(forbiddenRemoval.status,409);
+ const sold=await player('/api/sell',{inventoryIds:[paidId,normalId]});assert.equal(sold.status,200);assert.equal(sold.data.total,2);
+ assert.equal((await player('/api/me')).data.user.coins,20);
+
  assert.equal((await owner('/api/admin/promo-helper',{enabled:false,key})).status,200);
  assert.equal((await helper('/api/me')).data.user.promoHelper,false);
  await owner('/api/logout',{});assert.equal((await owner('/admin')).status,303);

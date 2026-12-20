@@ -1,8 +1,8 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite'),createStars=require('./stars');
-test('Stars checkout, verified receipts, isolated collection, refunds',async()=>{
+test('Stars checkout, verified receipts, unified inventory, refunds',async()=>{
  const db=new DatabaseSync(':memory:');
- db.exec('PRAGMA foreign_keys=ON;CREATE TABLE users(id INTEGER PRIMARY KEY,coins INTEGER);INSERT INTO users VALUES(1,100),(2,200);CREATE TABLE inventory(id INTEGER PRIMARY KEY,user_id INTEGER);');
+ db.exec('PRAGMA foreign_keys=ON;CREATE TABLE users(id INTEGER PRIMARY KEY,coins INTEGER);INSERT INTO users VALUES(1,100),(2,200);CREATE TABLE inventory(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,item_id TEXT NOT NULL);');
  const calls=[],history=[],catalog=[{id:'beast',name:'Сфера Бестии',icon:'🟢',value:5}];let refundOk=true;
  const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{let r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}};
  const shop=createStars({db,catalog,tx,log:(...x)=>history.push(x),fail:(status,message)=>Object.assign(Error(message),{status}),origin:'https://example.com',config:{enabled:true,token:'fake-test-token',secret:'test-secret-abcdefghijklmnopqrstuvwxyz',username:'test_bot',notifyUsername:'pashkoboss'},callApi:async(method,args)=>{
@@ -18,7 +18,8 @@ test('Stars checkout, verified receipts, isolated collection, refunds',async()=>
  assert.equal(db.prepare('SELECT chat_id FROM stars_notification_owner').get().chat_id,'789');
  await shop.update({message:{text:'/notify',chat:{id:999,type:'private'},from:{id:999,username:'pashkoboss'}}});
  assert.equal(db.prepare('SELECT chat_id FROM stars_notification_owner').get().chat_id,'789');
- const purchase=await shop.create(1,'beast'),id=purchase.order.id;
+ await assert.rejects(shop.create(1,'beast'),e=>e.status===400);
+ const purchase=await shop.create(1,'beast',true),id=purchase.order.id;
  assert.equal(purchase.url,'https://t.me/$test_invoice');assert.equal(purchase.order.stars,10);assert.equal(shop.list(2).length,0);
  const invoice=calls.find(x=>x.method==='createInvoiceLink').args;assert.equal(invoice.currency,'XTR');assert.equal(invoice.prices[0].amount,10);
  const query={id:'q',from:{id:123},invoice_payload:id,currency:'XTR',total_amount:10};
@@ -31,11 +32,11 @@ test('Stars checkout, verified receipts, isolated collection, refunds',async()=>
  assert.equal(calls.filter(x=>x.method==='sendMessage'&&x.args.text.includes('получена оплата')).length,1);
  assert.equal(calls.find(x=>x.method==='sendMessage'&&x.args.text.includes('получена оплата')).args.chat_id,'789');
  assert.equal(shop.list(1)[0].status,'paid');assert.equal(history.filter(x=>x[1]==='Коллекция Stars').length,1);
- assert.equal(db.prepare('SELECT coins FROM users WHERE id=1').get().coins,100);assert.equal(db.prepare('SELECT COUNT(*) n FROM inventory').get().n,0);
+ assert.equal(db.prepare('SELECT coins FROM users WHERE id=1').get().coins,100);assert.equal(db.prepare('SELECT COUNT(*) n FROM inventory').get().n,1);assert.equal(db.prepare('SELECT item_id FROM inventory').get().item_id,'beast');
  await assert.rejects(shop.revoke(2,2,id,'wrong player'),e=>e.status===409);
  await assert.rejects(shop.revoke(2,1,id,''),e=>e.status===400);
  refundOk=false;await assert.rejects(shop.revoke(2,1,id,'test refund'),e=>e.status===503);assert.equal(shop.list(1)[0].status,'refunding');
- refundOk=true;await shop.revoke(2,1,id,'test refund');assert.equal(shop.list(1)[0].status,'refunded');assert.equal(calls.at(-1).args.telegram_payment_charge_id,'charge-1');
+ refundOk=true;await shop.revoke(2,1,id,'test refund');assert.equal(shop.list(1)[0].status,'refunded');assert.equal(db.prepare('SELECT COUNT(*) n FROM inventory').get().n,0);assert.equal(calls.at(-1).args.telegram_payment_charge_id,'charge-1');
  await assert.rejects(shop.revoke(2,1,id,'repeat'),e=>e.status===409);
  assert.equal(history.filter(x=>x[1]==='Возврат Stars').length,1);
  await assert.rejects(shop.create(1,'fc_pack_25'),e=>e.status===400);
@@ -56,3 +57,17 @@ test('Stars checkout, verified receipts, isolated collection, refunds',async()=>
  db.close();
 });
 
+
+test('legacy paid items migrate once, consumed grants never reappear',()=>{
+ const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE users(id INTEGER PRIMARY KEY,coins INTEGER);INSERT INTO users VALUES(1,0);CREATE TABLE inventory(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,item_id TEXT NOT NULL);');
+ const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{let r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}};
+ const opts={db,tx,log:()=>{},fail:(status,message)=>Object.assign(Error(message),{status}),catalog:[{id:'beast',name:'Beast',icon:'B',value:5}],origin:'https://example.com',config:{enabled:false}};
+ createStars(opts);
+ db.prepare("INSERT INTO collectible_orders(id,user_id,item_id,item_name,icon,stars,status,charge_id,created_at,updated_at) VALUES('legacy',1,'beast','Beast','B',10,'paid','old',1,1)").run();
+ const shop=createStars(opts);assert.equal(db.prepare('SELECT COUNT(*) n FROM inventory').get().n,1);
+ createStars(opts);assert.equal(db.prepare('SELECT COUNT(*) n FROM inventory').get().n,1);
+ db.prepare('DELETE FROM inventory').run();createStars(opts);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM inventory').get().n,0);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM collectible_inventory_grants').get().n,1);
+ db.close();
+});
