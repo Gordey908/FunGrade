@@ -167,3 +167,8 @@ header{background:#0c1020ee}.primary{background:linear-gradient(125deg,#5269e7,#
 .chest-silver:not(.opening-render),.chest-silver.loading-render{background-image:url('/chest-silver-cover.webp')}
 .chest-teal:not(.opening-render),.chest-teal.loading-render{background-image:url('/chest-teal-cover.webp')}
 .chest-gold:not(.opening-render),.chest-gold.loading-render{background-image:url('/chest-gold-cover.webp')}
+
+/* Monthly referral codes */
+.promo-panel{margin-top:12px;display:grid;gap:12px}.promo-panel h3,.promo-panel p{margin:0}
+.promo-form{display:flex;align-items:end;gap:10px;flex-wrap:wrap}.promo-form label{flex:1;min-width:160px}.promo-form input{font-size:16px}.promo-form .btn{min-height:44px}.promo-stats{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px}.promo-stats>div{background:#10192c;border:1px solid #405075;border-radius:10px;padding:12px;display:grid;gap:6px;overflow-wrap:anywhere}.promo-stats small{color:#aeb8d1}.promo-stats strong{color:#ffe39a;font-size:16px}#promoStatus,#promoAdminResult{color:#a4efbb}
+@media(max-width:520px){.promo-form{align-items:stretch;flex-direction:column}.promo-form label{min-width:0}.promo-stats{grid-template-columns:1fr 1fr}.promo-stats>div:first-child{grid-column:1/-1}}

@@ -97,7 +97,7 @@ function pick(items){const d=distribution(items);let n=crypto.randomInt(d.total)
 function odds(items){const d=distribution(items);return d.items.map(({id,name,value,rarity,icon,weight,quantity})=>({id,name,value,rarity,icon,weight,quantity,chance:weight/d.total*100}));}
 const LOSS_REWARD_THRESHOLD=30;
 if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='loss_remainder'))db.exec('ALTER TABLE users ADD COLUMN loss_remainder INTEGER NOT NULL DEFAULT 0 CHECK(loss_remainder>=0 AND loss_remainder<30)');
-const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,welcome_next_at,loss_remainder,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,welcome_used:Number(u.welcome_next_at>Date.now()),server_now:Date.now(),admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
+const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,welcome_next_at,loss_remainder,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,promoHelper:promos.isHelper(id),promoAssigned:owner===1&&promos.hasHelper(),welcome_used:Number(u.welcome_next_at>Date.now()),server_now:Date.now(),admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
 function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_id:item.id,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
@@ -152,6 +152,7 @@ function validAnarchy(x){return x.length>=2&&x.length<=40&&!/[\x00-\x1f]/.test(x
 const dummyHash='00000000000000000000000000000000:'+ '0'.repeat(128);
 const assets={'/':['index.html','text/html; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/chest-silver.webp':['chest-silver.webp','image/webp'],'/chest-teal.webp':['chest-teal.webp','image/webp'],'/chest-gold.webp':['chest-gold.webp','image/webp'],'/chest-silver-cover.webp':['chest-silver-cover.webp','image/webp'],'/chest-teal-cover.webp':['chest-teal-cover.webp','image/webp'],'/chest-gold-cover.webp':['chest-gold-cover.webp','image/webp']};
 const stars=require('./stars')({db,catalog,tx,log,fail,origin});
+const promos=require('./promos')({db,tx,log,fail});
 const server=http.createServer(async(req,res)=>{
 res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');if(prod)res.setHeader('Strict-Transport-Security','max-age=31536000');
 try{
@@ -163,6 +164,7 @@ const tok=session(req), uid=tok?db.prepare('SELECT user_id FROM sessions WHERE t
 if(req.method==='GET'){
 if(url==='/api/me'){device(req,res);return send(res,200,{user:uid?getUser(uid):null});}
 if(url==='/api/catalog')return send(res,200,{catalog,cases:cases.map(b=>({...b,odds:odds(weighted(b))})),welcomeOdds:odds(welcomeRewards)});
+if(url==='/api/promos/helper'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,promos.info(uid));}
 if(url==='/api/collectibles'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,{available:stars.available(),offers:stars.offers(),items:stars.list(uid)});}
 if(url==='/api/treasure'){if(!uid)throw fail(401,'Сначала войди.');return send(res,200,{round:treasurePublic(treasureRow(uid))});}
 if(url==='/api/inventory'){if(!uid)throw fail(401,'Сначала войди.');const items=inventory(uid);return send(res,200,{items,upgrade:upgradePreview(uid,items),history:db.prepare('SELECT action,detail,created_at FROM history WHERE user_id=? ORDER BY id DESC LIMIT 15').all(uid),requests:db.prepare('SELECT id,items,anarchy,created_at FROM requests WHERE user_id=? ORDER BY id DESC LIMIT 20').all(uid)});}
@@ -186,6 +188,9 @@ const hash=await hashPassword(password);let id;try{id=tx(()=>{checkLimit();const
 const u=db.prepare('SELECT id,hash FROM users WHERE nick=?').get(nick);if(!(await verify(password,u?.hash||dummyHash))||!u)throw fail(401,'Неверный ник или пароль.');login(res,u.id,tok);return send(res,200,{user:getUser(u.id)});
 }
 if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('user:'+uid,40,60000);
+if(url==='/api/promos/create'){limit('promo-create:'+uid,5,60000);return send(res,200,promos.create(uid,data.code));}
+if(url==='/api/promos/redeem'){limit('promo-redeem:'+uid,10,60000);const result=promos.redeem(uid,data.code);return send(res,200,{...result,user:getUser(uid)});}
+if(url==='/api/admin/promo-helper'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';if(!getUser(uid).admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');return send(res,200,promos.assign(uid,data.enabled));}
 if(url==='/api/collectibles/order'){limit('orders:'+uid,5,60000);return send(res,200,await stars.create(uid,data.itemId,data.accepted));}
 if(url==='/api/treasure/start'){
  const round=tx(()=>{
