@@ -50,6 +50,20 @@ test('HTTP permissions: late registration, admin key, concurrent activation',asy
  assert.equal((await player('/api/me')).data.user.coins,10);assert.equal((await helper('/api/me')).data.user.coins,10);
  assert.equal((await helper('/api/promos/helper')).data.count,1);
  assert.equal((await player('/api/promos/helper')).status,403);
+ assert.equal((await anonymous('/api/admin/users',{key})).status,401);
+ assert.equal((await player('/api/admin/users',{key})).status,403);
+ assert.equal((await helper('/api/admin/users',{key})).status,403);
+ assert.equal((await owner('/api/admin/users',{key:'wrong'})).status,403);
+ const all=await owner('/api/admin/users',{key});assert.equal(all.status,200);assert.equal(all.data.total,3);assert.equal(all.data.matched,3);
+ assert.equal(all.data.users.find(x=>x.nick==='VH4KA1').role,'helper');
+ assert.equal(all.data.users.find(x=>x.nick==='Player_1').coins,10);
+ for(const row of all.data.users)assert.deepEqual(Object.keys(row).sort(),['coins','nick','role']);
+ const search=await owner('/api/admin/users',{key,query:'vh4'});assert.equal(search.data.matched,1);assert.equal(search.data.users[0].nick,'VH4KA1');
+ const fixture=new DatabaseSync(path.join(dir,'fungrade-v2.sqlite'));const add=fixture.prepare('INSERT INTO users(nick,hash,anarchy) VALUES(?,?,?)');
+ for(let i=0;i<30;i++)add.run('ListUser_'+i,'test-hash','Test');fixture.close();
+ const page1=await owner('/api/admin/users',{key,query:'ListUser_',page:1});const page2=await owner('/api/admin/users',{key,query:'ListUser_',page:2});
+ assert.equal(page1.data.total,33);assert.equal(page1.data.matched,30);assert.equal(page1.data.users.length,25);assert.equal(page2.data.users.length,5);assert.equal(page2.data.pages,2);assert.equal(new Set([...page1.data.users,...page2.data.users].map(x=>x.nick)).size,30);
+
  assert.equal((await owner('/api/admin/promo-helper',{enabled:false,key})).status,200);
  assert.equal((await helper('/api/me')).data.user.promoHelper,false);
  }finally{child.kill();fs.rmSync(dir,{recursive:true,force:true})}

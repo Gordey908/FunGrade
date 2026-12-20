@@ -190,6 +190,21 @@ const u=db.prepare('SELECT id,hash FROM users WHERE nick=?').get(nick);if(!(awai
 if(!uid)throw fail(401,'Сначала войди в аккаунт.');limit('user:'+uid,40,60000);
 if(url==='/api/promos/create'){limit('promo-create:'+uid,5,60000);return send(res,200,promos.create(uid,data.code));}
 if(url==='/api/promos/redeem'){limit('promo-redeem:'+uid,10,60000);const result=promos.redeem(uid,data.code);return send(res,200,{...result,user:getUser(uid)});}
+if(url==='/api/admin/users'){
+ limit('admin:'+uid,10,60000);
+ const key=typeof data.key==='string'?data.key:'';
+ if(!getUser(uid).admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');
+ const q=text(data.query);
+ if(q.length>16||!/^[A-Za-z0-9_]*$/.test(q))throw fail(400,'Поиск по Minecraft нику: до 16 букв, цифр или _.');
+ const requested=data.page??1;
+ if(!Number.isSafeInteger(requested)||requested<1||requested>1000000)throw fail(400,'Некорректная страница.');
+ const total=db.prepare('SELECT COUNT(*) n FROM users').get().n;
+ const matched=db.prepare("SELECT COUNT(*) n FROM users WHERE instr(lower(nick),lower(?))>0 OR ?=''").get(q,q).n;
+ const pageSize=25,pages=Math.max(1,Math.ceil(matched/pageSize)),page=Math.min(requested,pages);
+ const rows=db.prepare("SELECT id,nick,coins,owner FROM users WHERE instr(lower(nick),lower(?))>0 OR ?='' ORDER BY nick COLLATE NOCASE LIMIT ? OFFSET ?").all(q,q,pageSize,(page-1)*pageSize);
+ const users=rows.map(r=>({nick:r.nick,coins:r.coins,role:r.owner===1?'owner':promos.isHelper(r.id)?'helper':'player'}));
+ return send(res,200,{users,total,matched,page,pages});
+}
 if(url==='/api/admin/promo-helper'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';if(!getUser(uid).admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');return send(res,200,promos.assign(uid,data.enabled));}
 if(url==='/api/collectibles/order'){limit('orders:'+uid,5,60000);return send(res,200,await stars.create(uid,data.itemId,data.accepted));}
 if(url==='/api/treasure/start'){

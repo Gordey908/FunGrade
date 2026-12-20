@@ -6,7 +6,7 @@ async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Conte
 const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
 async function action(fn){if(busy)return;busy=true;updateChance();updateWelcome();updateSelection();updateTreasureControls();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance();updateWelcome();updateSelection();updateTreasureControls()}}
-function updateUser(u){if(me?.id!==u?.id){$('#caseDrop').classList.add('hidden');treasure=null;collectData=null;$('#collectInvoice').classList.add('hidden');clearAdminInventory();$('#adminInventoryForm').reset();$('#adminReason').value='';$('#promoAdminForm').reset();$('#promoCreateForm').reset();$('#promoRedeemForm').reset();$('#promoStatus').textContent='';$('#promoAdminResult').textContent='';}me=u;if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);$('#promoHelperPanel').classList.toggle('hidden',!u?.promoHelper);$('#promoAdminState').textContent=u?.promoAssigned?'Доступ к промокодам включён.':'Доступ отключён. Назначь после регистрации.';$('#promoAdminButton').textContent=u?.promoAssigned?'Отключить доступ':'Назначить помощника';updateWelcome();$('#lossProgress').textContent='Учтено после последнего бонуса: '+(u?.loss_remainder??0)+' FC';if(u){for(const skin of ['chest-silver','chest-teal','chest-gold'])preloadChestSprite(skin);$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
+function updateUser(u){if(me?.id!==u?.id){$('#caseDrop').classList.add('hidden');treasure=null;collectData=null;$('#collectInvoice').classList.add('hidden');clearAdminInventory();clearUserList();$('#adminInventoryForm').reset();$('#adminReason').value='';$('#promoAdminForm').reset();$('#promoCreateForm').reset();$('#promoRedeemForm').reset();$('#promoStatus').textContent='';$('#promoAdminResult').textContent='';}me=u;if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin);if(!u?.admin)clearUserList();$('#promoHelperPanel').classList.toggle('hidden',!u?.promoHelper);$('#promoAdminState').textContent=u?.promoAssigned?'Доступ к промокодам включён.':'Доступ отключён. Назначь после регистрации.';$('#promoAdminButton').textContent=u?.promoAssigned?'Отключить доступ':'Назначить помощника';updateWelcome();$('#lossProgress').textContent='Учтено после последнего бонуса: '+(u?.loss_remainder??0)+' FC';if(u){for(const skin of ['chest-silver','chest-teal','chest-gold'])preloadChestSprite(skin);$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
 function updateWelcome(){
  const left=Math.max(0,(me?.welcome_next_at??0)-(Date.now()+serverOffset));const btn=$('#welcomeBtn'),state=$('#welcomeState');
  btn.disabled=busy||!me||left>0;btn.textContent=left?'Сундук на перезарядке':'Открыть бесплатно';
@@ -212,6 +212,35 @@ $('#promoRedeemForm').onsubmit=e=>{e.preventDefault();action(async()=>{const for
 $('#promoCreateForm').onsubmit=e=>{e.preventDefault();action(async()=>{const form=e.target;await post('/api/promos/create',{code:form.elements.code.value});form.reset();await loadPromoHelper();toast('Код создан')})};
 $('#promoAdminForm').onsubmit=e=>{e.preventDefault();action(async()=>{const form=e.target;try{const d=await post('/api/admin/promo-helper',{key:form.elements.key.value,enabled:!me?.promoAssigned});$('#promoAdminResult').textContent=d.enabled?'Помощник назначен.':'Доступ отключён.';await refresh()}finally{form.elements.key.value=''}})};
 $('#welcomeBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала создай аккаунт.');const d=await post('/api/welcome');await animateCase('Бесплатный сундук',welcomeOdds,d.item,'free');await refresh()});
+let userListState=null,userListRequest=0;
+function clearUserList(){
+ userListRequest++;userListState=null;$('#userListForm').reset();$('#userListRows').replaceChildren();$('#userListBody').classList.add('hidden');$('#userListClose').classList.add('hidden');$('#userListStatus').textContent='';$('#userListPage').textContent='';
+}
+async function loadUserList(page=1){
+ const form=$('#userListForm');
+ if(!me?.admin||!form.elements.key.value){toast('Введи секретный ключ владельца.');return}
+ const request=++userListRequest;
+ try{
+  const d=await post('/api/admin/users',{query:form.elements.query.value,key:form.elements.key.value,page});
+  if(request!==userListRequest||!me?.admin)return;
+  userListState=d;const rows=$('#userListRows');rows.replaceChildren();
+  for(const u of d.users){
+   const row=node('div',null,'user-list-row');
+   const nick=node('button',u.nick,'user-nick');nick.type='button';nick.title='Выбрать игрока для управления';
+   nick.onclick=()=>{clearAdminInventory();$('#adminInventoryForm [name=nick]').value=u.nick;$('#grantForm [name=nick]').value=u.nick;$('#adminInventoryForm').scrollIntoView({block:'center'});toast('Выбран игрок '+u.nick)};
+   row.append(nick,node('b',u.coins+' FC','user-coins'),node('span',({owner:'Владелец',helper:'Помощник',player:'Игрок'})[u.role]||'Игрок','user-role'));rows.append(row)
+  }
+  if(!d.users.length)rows.append(node('p','Нет пользователей по этому запросу.','muted'));
+  $('#userListStatus').textContent='Всего аккаунтов: '+d.total+' · Найдено: '+d.matched;
+  $('#userListPage').textContent=d.page+' / '+d.pages;$('#userListPrev').disabled=d.page<=1;$('#userListNext').disabled=d.page>=d.pages;
+  $('#userListBody').classList.remove('hidden');$('#userListClose').classList.remove('hidden');
+ }catch(e){if(request===userListRequest)clearUserList();throw e}
+}
+$('#userListForm').onsubmit=e=>{e.preventDefault();action(()=>loadUserList(1))};
+$('#userListPrev').onclick=()=>action(()=>loadUserList(Math.max(1,(userListState?.page??1)-1)));
+$('#userListNext').onclick=()=>action(()=>loadUserList((userListState?.page??1)+1));
+$('#userListClose').onclick=clearUserList;
+$('#userListForm [name=query]').oninput=()=>{userListRequest++;userListState=null;$('#userListBody').classList.add('hidden');$('#userListRows').replaceChildren();$('#userListStatus').textContent='Нажми «Показать список» для поиска.'};
 $('#grantForm').onsubmit=e=>{e.preventDefault();action(async()=>{const data=Object.fromEntries(new FormData(e.target));try{const result=await post('/api/admin/grant',data);$('#grantResult').textContent='Начислено '+data.amount+' FC игроку '+data.nick+'. Баланс: '+result.coins+' FC.';await refresh();toast('Начисление успешно');}finally{e.target.elements.key.value=''}})};
 const collectStatuses={pending:'Ожидает оплаты',approved:'Оплата обрабатывается',paid:'В коллекции',refunding:'Возврат обрабатывается',refunded:'Возвращено'};
 function renderAdminCollectibles(d){
