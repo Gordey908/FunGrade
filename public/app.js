@@ -9,13 +9,25 @@ const post=(url,data={})=>api(url,{method:'POST',body:JSON.stringify(data)});
 let timer;function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('show'),3500)}
 async function action(fn){if(busy)return;busy=true;updateChance();updateWelcome();updateSelection();updateTreasureControls();try{await fn()}catch(e){toast(e.message)}finally{busy=false;updateChance();updateWelcome();updateSelection();updateTreasureControls()}}
 function updateUser(u){if(me?.id!==u?.id){$('#caseDrop').classList.add('hidden');treasure=null;collectData=null;$('#collectInvoice').classList.add('hidden');clearAdminInventory();clearUserList();$('#adminInventoryForm').reset();$('#adminReason').value='';$('#promoAdminForm').reset();$('#promoCreateForm').reset();$('#promoRedeemForm').reset();$('#promoStatus').textContent='';$('#promoAdminResult').textContent='';}me=u;if(adminView&&!u?.admin){location.replace('/');return}if(!adminView&&adminRequested&&u?.admin){location.replace('/admin'+(/^#admin(?:Panel|Users)$/.test(location.hash)?location.hash:''));return}if(u?.server_now)serverOffset=u.server_now-Date.now();$('#gameContent').classList.toggle('hidden',!u);$('#gameNav').classList.toggle('hidden',!u||adminView);$('#balance').classList.toggle('hidden',!u);if(!u){$('#loginForm').classList.remove('hidden');$('#registerForm').classList.add('hidden');}$('#balance b').textContent=u?u.coins+' FC':'— FC';$('#accountState').textContent=u?'Вошёл: '+u.nick:'Не выполнен вход';$('#authPanel').classList.toggle('hidden',!!u);$('#profilePanel').classList.toggle('hidden',!u);$('#adminPanel').classList.toggle('hidden',!u?.admin||!adminView);$('#adminOpen').classList.toggle('hidden',!u?.admin||adminView);$('#adminBack').classList.toggle('hidden',!u?.admin||!adminView);if(!u?.admin)clearUserList();$('#promoHelperPanel').classList.toggle('hidden',!u?.promoHelper);$('#promoAdminState').textContent=u?.promoAssigned?'Доступ к промокодам включён.':'Доступ отключён. Назначь после регистрации.';$('#promoAdminButton').textContent=u?.promoAssigned?'Отключить доступ':'Назначить помощника';updateWelcome();$('#lossProgress').textContent='Учтено после последнего бонуса: '+(u?.loss_remainder??0)+' FC';if(u){if(!adminView)for(const skin of ['chest-silver','chest-teal','chest-gold'])preloadChestSprite(skin);$('#playerNick').textContent=u.nick;$('#anarchyForm [name=anarchy]').value=u.anarchy;}}
+function activeDiscount(){return (me?.discountUntil??0)>Date.now()+serverOffset;}
+function gamePrice(base){return activeDiscount()?Math.round(base*.8):base;}
+function updateGamePrices(){
+ const discounted=activeDiscount();
+ for(const el of document.querySelectorAll('[data-base-price]')){
+  const base=Number(el.dataset.basePrice);el.textContent='🪙 '+gamePrice(base)+' FC'+(discounted?' (−20%)':'');
+ }
+ const cost=$('#treasureCost');if(cost)cost.textContent=gamePrice(30)+' FC'+(discounted?' (−20%)':'');
+ const status=$('#promoDiscountStatus');
+ if(status)status.textContent=discounted?'Polarka активен до '+new Date(me.discountUntil).toLocaleString('ru-RU')+' · −20%':me?.discountUntil?'Скидка Polarka завершилась.':'';
+ updateTreasureControls();
+}
 function updateWelcome(){
  const left=Math.max(0,(me?.welcome_next_at??0)-(Date.now()+serverOffset));const btn=$('#welcomeBtn'),state=$('#welcomeState');
  btn.disabled=busy||!me||left>0;btn.textContent=left?'Сундук на перезарядке':'Открыть бесплатно';
  const seconds=Math.ceil(left/1000),hours=Math.floor(seconds/3600),mins=Math.floor(seconds%3600/60),secs=seconds%60;
  state.textContent=left?'Следующий сундук через '+String(hours).padStart(2,'0')+':'+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0'):'От 1 до 3 зачарованных золотых яблок · каждые 48 часов';
 }
-setInterval(updateWelcome,1000);
+setInterval(()=>{updateWelcome();updateGamePrices()},1000);
 function node(tag,text,cls){const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el}
 function fillOdds(el,entries){
  el.replaceChildren();
@@ -96,7 +108,7 @@ function renderCases(){
  cases.forEach((c,i)=>{
   const card=node('article',null,'case-card tier-'+i);
   const art=node('div',null,'case-icon');const crate=node('div',null,'chest-render card-render '+chestSkin(i));crate.setAttribute('aria-hidden','true');art.append(crate);
-  card.append(art,node('h3',c.name),node('p',c.desc),node('div','🪙 '+c.price+' FC','price'));
+  const price=node('div','🪙 '+gamePrice(c.price)+' FC'+(activeDiscount()?' (−20%)':''),'price');price.dataset.basePrice=c.price;card.append(art,node('h3',c.name),node('p',c.desc),price);
   const details=node('details');details.append(node('summary','Предметы и шансы'));const odds=node('div',null,'odds');fillOdds(odds,c.odds);details.append(odds);card.append(details);
   const button=node('button','Открыть кейс','btn primary case-open');
   button.onclick=()=>action(async()=>{if(!me)throw Error('Сначала войди в аккаунт.');button.disabled=true;try{const d=await post('/api/case/open',{caseId:c.id});await animateCase(c.name,c.odds,d.item,i);await refresh()}finally{button.disabled=false}});
@@ -166,9 +178,9 @@ function renderHistory(d){const el=$('#history');el.replaceChildren();if(!me){el
 $('#showRegister').onclick=()=>{$('#loginForm').classList.add('hidden');$('#registerForm').classList.remove('hidden');};
 $('#showLogin').onclick=()=>{$('#registerForm').classList.add('hidden');$('#loginForm').classList.remove('hidden');};
 function updateTreasureControls(){
- const active=!!treasure&&!treasure.finished;
- $('#treasureStart').disabled=busy||!me||active||(me.coins<30);
- $('#treasureStart').textContent=active?'Раунд уже начат':treasure?.finished?'Новый раунд за 30 FC':'Начать за 30 FC';
+ const active=!!treasure&&!treasure.finished,cost=gamePrice(30);
+ $('#treasureStart').disabled=busy||!me||active||(me.coins<cost);
+ $('#treasureStart').textContent=active?'Раунд уже начат':(treasure?.finished?'Новый раунд за ':'Начать за ')+cost+' FC';
  for(const btn of document.querySelectorAll('.treasure-cell'))btn.disabled=busy||!active||btn.dataset.opened==='1';
 }
 function renderTreasure(){
@@ -202,7 +214,7 @@ function renderCollectibles(){
 }
 async function loadCollectibles(){collectData=me?await api('/api/collectibles'):null;renderCollectibles()}
 $('#collectRefresh').onclick=()=>action(refresh);
-async function refresh(){const d=await api('/api/me');updateUser(d.user);if(adminView)return;let data={items:[],history:[],requests:[]};if(me){const [inv,g]=await Promise.all([api('/api/inventory'),api('/api/treasure'),loadCollectibles(),loadPromoHelper()]);data=inv;treasure=g.round}else{treasure=null;collectData=null;renderCollectibles()}renderTreasure();inventory=data.items;upgrade=data.upgrade??null;renderInventory();renderHistory(data)}
+async function refresh(){const d=await api('/api/me');updateUser(d.user);if(adminView)return;let data={items:[],history:[],requests:[]};if(me){const [inv,g]=await Promise.all([api('/api/inventory'),api('/api/treasure'),loadCollectibles(),loadPromoHelper()]);data=inv;treasure=g.round}else{treasure=null;collectData=null;renderCollectibles()}renderTreasure();updateGamePrices();inventory=data.items;upgrade=data.upgrade??null;renderInventory();renderHistory(data)}
 async function loadPromoHelper(){
  if(!me?.promoHelper)return;
  const d=await api('/api/promos/helper');
@@ -210,7 +222,7 @@ async function loadPromoHelper(){
  $('#promoCreateForm').classList.toggle('hidden',!d.canCreate);$('#promoHelperStats').classList.toggle('hidden',!d.code);
  $('#promoCurrentCode').textContent=d.code||'—';$('#promoActivations').textContent=String(d.count);$('#promoEarned').textContent=d.earned+' FC';
 }
-$('#promoRedeemForm').onsubmit=e=>{e.preventDefault();action(async()=>{const form=e.target;const d=await post('/api/promos/redeem',{code:form.elements.code.value});form.reset();$('#promoStatus').textContent='Зачислено +'+d.reward+' FC!';updateUser(d.user);await refresh();toast('Промокод активирован')})};
+$('#promoRedeemForm').onsubmit=e=>{e.preventDefault();action(async()=>{const form=e.target;const d=await post('/api/promos/redeem',{code:form.elements.code.value});form.reset();$('#promoStatus').textContent=d.discount?'Активирована скидка 20% на 48 часов!':'Зачислено +'+d.reward+' FC!';updateUser(d.user);updateGamePrices();await refresh();toast('Промокод активирован')})};
 $('#promoCreateForm').onsubmit=e=>{e.preventDefault();action(async()=>{const form=e.target;await post('/api/promos/create',{code:form.elements.code.value});form.reset();await loadPromoHelper();toast('Код создан')})};
 $('#promoAdminForm').onsubmit=e=>{e.preventDefault();action(async()=>{const form=e.target;try{const d=await post('/api/admin/promo-helper',{key:form.elements.key.value,enabled:!me?.promoAssigned});$('#promoAdminResult').textContent=d.enabled?'Помощник назначен.':'Доступ отключён.';await refresh()}finally{form.elements.key.value=''}})};
 $('#welcomeBtn').onclick=()=>action(async()=>{if(!me)throw Error('Сначала создай аккаунт.');const d=await post('/api/welcome');await animateCase('Бесплатный сундук',welcomeOdds,d.item,'free');await refresh()});

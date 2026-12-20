@@ -97,7 +97,7 @@ function pick(items){const d=distribution(items);let n=crypto.randomInt(d.total)
 function odds(items){const d=distribution(items);return d.items.map(({id,name,value,rarity,icon,weight,quantity})=>({id,name,value,rarity,icon,weight,quantity,chance:weight/d.total*100}));}
 const LOSS_REWARD_THRESHOLD=30;
 if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='loss_remainder'))db.exec('ALTER TABLE users ADD COLUMN loss_remainder INTEGER NOT NULL DEFAULT 0 CHECK(loss_remainder>=0 AND loss_remainder<30)');
-const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,welcome_next_at,loss_remainder,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,promoHelper:promos.isHelper(id),promoAssigned:owner===1&&promos.hasHelper(),welcome_used:Number(u.welcome_next_at>Date.now()),server_now:Date.now(),admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
+const getUser=id=>{const u=db.prepare('SELECT id,nick,anarchy,coins,welcome_used,welcome_next_at,loss_remainder,owner FROM users WHERE id=?').get(id);if(!u)return null;const {owner,...profile}=u;return {...profile,discountUntil:promos.discountUntil(id),promoHelper:promos.isHelper(id),promoAssigned:owner===1&&promos.hasHelper(),welcome_used:Number(u.welcome_next_at>Date.now()),server_now:Date.now(),admin:adminEnabled&&owner===1&&u.nick.toLowerCase()===adminNick};};
 const addItem=(id,item)=>db.prepare('INSERT INTO inventory(user_id,item_id) VALUES(?,?)').run(id,item.id);
 const log=(id,a,d)=>db.prepare('INSERT INTO history(user_id,action,detail) VALUES(?,?,?)').run(id,a,d);
 function inventory(id){return db.prepare('SELECT id,item_id FROM inventory WHERE user_id=? ORDER BY id DESC').all(id).map(x=>{const item=itemById(x.item_id);return {...x,item_id:item.id,item_name:item.name,rarity:item.rarity,value:item.value,icon:item.icon}});}
@@ -221,10 +221,11 @@ if(url==='/api/collectibles/order'){limit('orders:'+uid,5,60000);return send(res
 if(url==='/api/treasure/start'){
  const round=tx(()=>{
   const old=treasureRow(uid);if(old&&!old.finished)throw fail(409,'Сначала закончи текущий раунд.');
-  if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(TREASURE_COST,uid,TREASURE_COST).changes)throw fail(400,'Недостаточно FunCoin.');
+  const cost=promos.price(uid,TREASURE_COST);
+  if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(cost,uid,cost).changes)throw fail(400,'Недостаточно FunCoin.');
   const id=crypto.randomBytes(16).toString('hex'),chests=pickCells(Array.from({length:TREASURE_SIZE},(_,i)=>i),TREASURE_CHESTS);
   db.prepare('INSERT INTO treasure_rounds VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET round_id=excluded.round_id,chests=excluded.chests,opened=excluded.opened,attempts=excluded.attempts,found=excluded.found,finished=excluded.finished').run(uid,id,JSON.stringify(chests),'[]',TREASURE_ATTEMPTS,0,0);
-  log(uid,'Поиск сундуков','Начало раунда: -30 FC');return treasurePublic(treasureRow(uid));
+  log(uid,'Поиск сундуков','Начало раунда: -'+cost+' FC');return treasurePublic(treasureRow(uid));
  });return send(res,200,{round,user:getUser(uid)});
 }
 if(url==='/api/treasure/open'){
@@ -271,7 +272,7 @@ if(url==='/api/admin/inventory'||url==='/api/admin/remove-items'||url==='/api/ad
  return send(res,200,{ok:true,nick:target.nick,removed,items:inventory(target.id),collectibles:stars.list(target.id,true)});
 }
 if(url==='/api/admin/grant'){limit('admin:'+uid,10,60000);const key=typeof data.key==='string'?data.key:'';const u=getUser(uid);if(!u.admin||!crypto.timingSafeEqual(Buffer.from(tokenHash(key)),Buffer.from(tokenHash(adminKey))))throw fail(403,'Нет доступа.');const amount=Number(data.amount),nick=text(data.nick);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000||!/^[A-Za-z0-9_]{3,16}$/.test(nick))throw fail(400,'Введи ник и целое число от 1 до 1000000.');const target=db.prepare('SELECT id FROM users WHERE nick=?').get(nick);if(!target)throw fail(404,'Игрок не найден.');tx(()=>{db.prepare('UPDATE users SET coins=coins+? WHERE id=?').run(amount,target.id);log(target.id,'Начисление владельцем','+'+amount+' FC');log(uid,'Админ-начисление',nick+': +'+amount+' FC');});return send(res,200,{ok:true,coins:getUser(target.id).coins});}
-if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(box.price,uid,box.price).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(weighted(box));addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
+if(url==='/api/case/open'){const box=cases.find(x=>x.id===data.caseId);if(!box)throw fail(400,'Неизвестный кейс.');const item=tx(()=>{const cost=promos.price(uid,box.price);if(!db.prepare('UPDATE users SET coins=coins-? WHERE id=? AND coins>=?').run(cost,uid,cost).changes)throw fail(400,'Недостаточно FunCoin.');const x=pick(weighted(box));addItem(uid,x);log(uid,'Кейс',box.name+': '+x.name);return x;});return send(res,200,{user:getUser(uid),item});}
 if(url==='/api/upgrade'){
  const id=Number(data.inventoryId),target=itemById(data.targetId),coins=data.mode==='coins',amount=data.amount;
  if(data.mode!==undefined&&!['coins','item'].includes(data.mode))throw fail(400,'Неизвестный режим.');

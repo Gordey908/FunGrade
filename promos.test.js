@@ -7,6 +7,13 @@ test('monthly helper codes: identity, exact rewards, replay, expiry, revocation'
  const history=[],tx=fn=>{db.exec('BEGIN IMMEDIATE');try{let r=fn();db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}};
  const p=createPromos({db,tx,log:(...x)=>history.push(x),fail:(status,message)=>Object.assign(Error(message),{status}),now:()=>now});
  const coins=id=>db.prepare('SELECT coins FROM users WHERE id=?').get(id).coins;
+ assert.equal(p.price(2,30),30);
+ assert.throws(()=>p.create(1,'Polarka'),e=>e.status===409);
+ const start=now;const discount=p.redeem(3,'pOlArKa');
+ assert.equal(discount.discount,20);assert.equal(discount.discountUntil,start+48*3600000);
+ assert.equal(p.price(3,10),8);assert.equal(p.price(3,25),20);assert.equal(p.price(3,50),40);assert.equal(p.price(3,30),24);
+ assert.equal(p.price(2,30),30);
+ assert.throws(()=>p.redeem(3,'POLARKA'),e=>e.status===409);
  assert.equal(p.isHelper(1),true);assert.equal(p.isHelper(2),false);
  assert.throws(()=>p.create(2,'HACK'),e=>e.status===403);
  assert.throws(()=>p.create(1,'a'),e=>e.status===400);
@@ -23,7 +30,11 @@ test('monthly helper codes: identity, exact rewards, replay, expiry, revocation'
  p.create(1,'JANUARY');p.redeem(2,'JANUARY');assert.equal(coins(2),20);assert.equal(coins(1),30);
  assert.equal(p.assign(3,false).enabled,false);assert.throws(()=>p.redeem(4,'JANUARY'),e=>e.status===404);
  assert.equal(p.assign(3,true).enabled,true);p.redeem(4,'JANUARY');assert.equal(coins(1),40);assert.equal(p.info(1).totalEarned,40);
- assert.equal(history.filter(x=>x[1]==='Бонус помощника').length,4);db.close()
+ assert.equal(history.filter(x=>x[1]==='Бонус помощника').length,4);
+ now=start+48*3600000-1;assert.equal(p.price(3,30),24);
+ now=start+48*3600000;assert.equal(p.price(3,30),30);
+ assert.throws(()=>p.redeem(3,'POLARKA'),e=>e.status===409);
+ db.close()
 });
 test('HTTP permissions: late registration, admin key, concurrent activation',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fg-promo-'));
@@ -67,6 +78,16 @@ test('HTTP permissions: late registration, admin key, concurrent activation',asy
  const page1=await owner('/api/admin/users',{key,query:'ListUser_',page:1});const page2=await owner('/api/admin/users',{key,query:'ListUser_',page:2});
  assert.equal(page1.data.total,33);assert.equal(page1.data.matched,30);assert.equal(page1.data.users.length,25);assert.equal(page2.data.users.length,5);assert.equal(page2.data.pages,2);assert.equal(new Set([...page1.data.users,...page2.data.users].map(x=>x.nick)).size,30);
 
+ const discounted=await player('/api/promos/redeem',{code:'Polarka'});
+ assert.equal(discounted.status,200);assert.equal(discounted.data.discount,20);
+ assert.equal(discounted.data.user.discountUntil,discounted.data.discountUntil);
+ assert.equal((await player('/api/promos/redeem',{code:'POLARKA'})).status,409);
+ assert.equal((await owner('/api/admin/grant',{key,nick:'Player_1',amount:100})).status,200);
+ for(const [caseId,left] of [['starter',102],['warrior',82],['legend',42]]){
+  const opened=await player('/api/case/open',{caseId});assert.equal(opened.status,200);assert.equal(opened.data.user.coins,left);
+ }
+ const treasure=await player('/api/treasure/start',{});assert.equal(treasure.status,200);assert.equal(treasure.data.user.coins,18);
+ const ordinary=await helper('/api/case/open',{caseId:'starter'});assert.equal(ordinary.status,200);assert.equal(ordinary.data.user.coins,0);
  assert.equal((await owner('/api/admin/promo-helper',{enabled:false,key})).status,200);
  assert.equal((await helper('/api/me')).data.user.promoHelper,false);
  await owner('/api/logout',{});assert.equal((await owner('/admin')).status,303);

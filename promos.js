@@ -1,6 +1,7 @@
 'use strict';
 const HELPER_NICK='vh4ka1';
 const REWARD=10;
+const DISCOUNT_CODE='POLARKA',DISCOUNT_MS=48*60*60*1000;
 const monthFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Kyiv',year:'numeric',month:'2-digit'});
 function calendarMonth(now){
  const fields=Object.fromEntries(monthFormat.formatToParts(new Date(now)).map(x=>[x.type,x.value]));
@@ -10,6 +11,7 @@ module.exports=function createPromos({db,tx,log,fail,now=Date.now}){
  db.exec(`CREATE TABLE IF NOT EXISTS promo_codes(
  id INTEGER PRIMARY KEY,code TEXT NOT NULL UNIQUE COLLATE NOCASE,month TEXT NOT NULL UNIQUE,
  helper_id INTEGER NOT NULL REFERENCES users(id),created_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS promo_discounts(user_id INTEGER PRIMARY KEY REFERENCES users(id),activated_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS promo_redemptions(
  promo_id INTEGER NOT NULL REFERENCES promo_codes(id),user_id INTEGER NOT NULL REFERENCES users(id),
  redeemed_at INTEGER NOT NULL,PRIMARY KEY(promo_id,user_id));`);
@@ -23,6 +25,8 @@ module.exports=function createPromos({db,tx,log,fail,now=Date.now}){
   if(typeof raw!=='string'||!/^[a-zA-Z0-9_-]{4,24}$/.test(raw.trim()))throw fail(400,'Код: от 4 до 24 латинских букв, цифр, - или _.');
   return raw.trim().toUpperCase();
  };
+ function discountUntil(uid){const row=db.prepare('SELECT activated_at FROM promo_discounts WHERE user_id=?').get(uid);return row?row.activated_at+DISCOUNT_MS:0;}
+ function price(uid,base){return discountUntil(uid)>now()?Math.round(base*.8):base;}
  function info(uid){
   needHelper(uid);
   const month=calendarMonth(now()),row=db.prepare('SELECT id,code,month,helper_id FROM promo_codes WHERE month=?').get(month);
@@ -35,6 +39,7 @@ module.exports=function createPromos({db,tx,log,fail,now=Date.now}){
   const code=codeValue(raw);
   tx(()=>{
    needHelper(uid);
+   if(code===DISCOUNT_CODE)throw fail(409,'Этот код зарезервирован для акции.');
    const created=now(),month=calendarMonth(created);
    if(db.prepare('SELECT id FROM promo_codes WHERE month=?').get(month))throw fail(409,'В этом месяце код уже создан. Новый можно создать в следующем календарном месяце.');
    if(db.prepare('SELECT id FROM promo_codes WHERE code=?').get(code))throw fail(409,'Такой код уже использовался. Придумай новый.');
@@ -46,7 +51,14 @@ module.exports=function createPromos({db,tx,log,fail,now=Date.now}){
  function redeem(uid,raw){
   const code=codeValue(raw);
   return tx(()=>{
-   const time=now(),row=db.prepare('SELECT * FROM promo_codes WHERE code=?').get(code);
+   const time=now();
+   if(code===DISCOUNT_CODE){
+    if(db.prepare('SELECT 1 FROM promo_discounts WHERE user_id=?').get(uid))throw fail(409,'Polarka уже активирован на этом аккаунте.');
+    db.prepare('INSERT INTO promo_discounts VALUES(?,?)').run(uid,time);
+    log(uid,'Промокод','POLARKA · скидка 20% на кейсы и поиск сундуков на 48 часов');
+    return {discount:20,discountUntil:time+DISCOUNT_MS};
+   }
+   const row=db.prepare('SELECT * FROM promo_codes WHERE code=?').get(code);
    if(!row||row.month!==calendarMonth(time)||!isHelper(row.helper_id))throw fail(404,'Код недействителен или срок истёк.');
    if(uid===row.helper_id)throw fail(403,'Нельзя активировать собственный код.');
    if(db.prepare('SELECT 1 FROM promo_redemptions WHERE promo_id=? AND user_id=?').get(row.id,uid))throw fail(409,'Ты уже активировал этот промокод.');
@@ -67,5 +79,5 @@ module.exports=function createPromos({db,tx,log,fail,now=Date.now}){
    return {enabled:!!helperId()};
   });
  }
- return {isHelper,hasHelper:()=>helperId()>0,info,create,redeem,assign};
+ return {isHelper,hasHelper:()=>helperId()>0,info,create,redeem,assign,discountUntil,price};
 };
